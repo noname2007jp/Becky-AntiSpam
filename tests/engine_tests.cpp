@@ -9,6 +9,7 @@
 #include <cassert>
 #include <filesystem>
 #include <iostream>
+#include <sqlite3.h>
 
 using namespace beckyas;
 
@@ -273,6 +274,56 @@ int main() {
     std::filesystem::remove(db_path + "-shm");
     std::filesystem::remove(backup_path);
     std::filesystem::remove(db_path + ".precompact.bak");
+
+    // A newer application may add independent tables and advance user_version.
+    // This build must preserve that data while continuing to use stable core tables.
+    const auto forward_path = (temp / "becky_antispam_schema7.sqlite3").string();
+    std::filesystem::remove(forward_path);
+    std::filesystem::remove(forward_path + "-wal");
+    std::filesystem::remove(forward_path + "-shm");
+    {
+        SqliteStore seed(forward_path);
+        assert(seed.open(&error));
+        assert(seed.train_once(std::string(64, 'e'), "preserved ham sample", false, &error) ==
+               TrainStatus::Trained);
+        seed.close();
+    }
+    sqlite3* forward_db = nullptr;
+    assert(sqlite3_open(forward_path.c_str(), &forward_db) == SQLITE_OK);
+    char* forward_sql_error = nullptr;
+    const char* forward_sql =
+        "CREATE TABLE evaluation_results ("
+        "message_hash TEXT PRIMARY KEY, actual_label INTEGER, predicted_verdict INTEGER NOT NULL);"
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict) "
+        "VALUES('preserved-evaluation',NULL,1);"
+        "PRAGMA user_version=7;";
+    assert(sqlite3_exec(forward_db, forward_sql, nullptr, nullptr, &forward_sql_error) == SQLITE_OK);
+    sqlite3_free(forward_sql_error);
+    assert(sqlite3_close(forward_db) == SQLITE_OK);
+    {
+        SqliteStore forward_store(forward_path);
+        assert(forward_store.open(&error));
+        StoreStats forward_stats;
+        assert(forward_store.get_stats(forward_stats, &error));
+        assert(forward_stats.ham_samples == 1);
+        assert(forward_store.set_evaluation_label(std::string(64, 'f'), true, &error));
+        forward_store.close();
+    }
+    assert(sqlite3_open_v2(forward_path.c_str(), &forward_db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* forward_check = nullptr;
+    assert(sqlite3_prepare_v2(forward_db, "PRAGMA user_version", -1, &forward_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(forward_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(forward_check, 0) == 7);
+    sqlite3_finalize(forward_check);
+    assert(sqlite3_prepare_v2(forward_db, "SELECT count(*) FROM evaluation_results", -1,
+                              &forward_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(forward_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(forward_check, 0) == 1);
+    sqlite3_finalize(forward_check);
+    assert(sqlite3_close(forward_db) == SQLITE_OK);
+    std::filesystem::remove(forward_path);
+    std::filesystem::remove(forward_path + "-wal");
+    std::filesystem::remove(forward_path + "-shm");
 
     const auto capped_path = (temp / "becky_antispam_vocab_cap.sqlite3").string();
     std::filesystem::remove(capped_path);
