@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cctype>
 #include <filesystem>
+#include <initializer_list>
 #include <exception>
 #include <limits>
 #include <string>
