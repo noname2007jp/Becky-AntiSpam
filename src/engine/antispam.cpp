@@ -15,7 +15,7 @@ std::string lower(std::string value) {
     return value;
 }
 bool contains(const std::string& haystack, const std::string& needle) {
-    return lower(haystack).find(needle) != std::string::npos;
+    return lower(haystack).find(lower(needle)) != std::string::npos;
 }
 bool contains_any(const std::string& haystack, const std::vector<std::string>& needles) {
     return std::any_of(needles.begin(), needles.end(), [&](const std::string& needle) {
