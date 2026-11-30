@@ -357,7 +357,7 @@ void evaluate_selected_messages(bool expected_spam) {
                     evaluation_model.ham_samples(), evaluation_model.spam_samples(),
                     &error)) {
                 ++failed;
-                operational_log("WARN", std::string("evaluation label save failed label=") + expected + ": " + error);
+                operational_log("WARN", std::string("evaluation result save failed label=") + expected + ": " + error);
                 continue;
             }
             ++labeled;
