@@ -290,7 +290,6 @@ int main() {
     assert(sqlite3_column_int(evaluation_check, 1) == 1);
     assert(sqlite3_column_int(evaluation_check, 2) == 2);
     sqlite3_finalize(evaluation_check);
-    sqlite3_finalize(evaluation_check);
     assert(sqlite3_prepare_v2(evaluation_db,
         "SELECT count(*), sum(CASE WHEN actual_label=1 THEN 1 ELSE 0 END), "
         "sum(CASE WHEN actual_label=0 THEN 1 ELSE 0 END) FROM evaluation_results",
