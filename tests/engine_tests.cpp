@@ -379,8 +379,15 @@ int main() {
             "議事録と予定を共有します";
         ParsedMail pipeline_parsed;
         Result spam_result, ham_result;
+        StoreStats before_evaluation, after_evaluation;
+        assert(pipeline_store.get_stats(before_evaluation, &error));
         assert(pipeline.analyze(new_spam, pipeline_parsed, spam_result, &error));
         assert(pipeline.analyze(new_ham, pipeline_parsed, ham_result, &error));
+        assert(pipeline_store.get_stats(after_evaluation, &error));
+        // Manual evaluation must classify only; it must not add training samples.
+        assert(after_evaluation.ham_samples == before_evaluation.ham_samples);
+        assert(after_evaluation.spam_samples == before_evaluation.spam_samples);
+        assert(after_evaluation.training_receipts == before_evaluation.training_receipts);
         assert(spam_result.bayes_probability > ham_result.bayes_probability);
         assert(pipeline.train(new_spam, true, nullptr, &error) == TrainStatus::Trained);
         assert(pipeline.train(new_spam, true, nullptr, &error) == TrainStatus::Duplicate);
