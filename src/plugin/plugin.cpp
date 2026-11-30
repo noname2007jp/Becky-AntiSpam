@@ -316,7 +316,7 @@ void evaluate_selected_messages(bool expected_spam) {
 
         std::size_t selected = 0, labeled = 0, failed = 0;
         std::size_t predicted_ham = 0, predicted_review = 0, predicted_spam = 0;
-        std::size_t matched = 0, mismatched = 0, review = 0;
+        std::size_t matched = 0, mismatched = 0;
         int position = -1;
         for (std::size_t guard = 0; guard < 10000; ++guard) {
             std::array<char, 1024> mail_id{};
@@ -363,7 +363,6 @@ void evaluate_selected_messages(bool expected_spam) {
                 verdict = "Spam";
             } else if (result.verdict == beckyas::Verdict::Review) {
                 ++predicted_review;
-                ++review;
                 verdict = "Review";
             } else {
                 ++predicted_ham;
