@@ -253,11 +253,37 @@ int main() {
     assert(stats.training_receipts == 3);
     assert(stats.vocabulary_size >= 5);
 
+    // Ground-truth evaluation labels are stored separately from training.
+    assert(store.set_evaluation_label(spam_hash, true, &error));
+    assert(store.set_evaluation_label(ham_hash, false, &error));
+    // Re-labeling the same message updates its evaluation label, not training.
+    assert(store.set_evaluation_label(corrected_hash, true, &error));
+    assert(store.set_evaluation_label(corrected_hash, false, &error));
+    StoreStats after_labels;
+    assert(store.get_stats(after_labels, &error));
+    assert(after_labels.spam_samples == stats.spam_samples);
+    assert(after_labels.ham_samples == stats.ham_samples);
+    assert(after_labels.training_receipts == stats.training_receipts);
+
     std::string integrity;
     assert(store.integrity_check(integrity, &error));
     assert(integrity == "ok");
     assert(store.backup_to(backup_path, &error));
     store.close();
+
+    sqlite3* evaluation_db = nullptr;
+    assert(sqlite3_open_v2(db_path.c_str(), &evaluation_db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* evaluation_check = nullptr;
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT count(*), sum(CASE WHEN label=1 THEN 1 ELSE 0 END), "
+        "sum(CASE WHEN label=0 THEN 1 ELSE 0 END) FROM evaluation_labels",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(evaluation_check, 0) == 3);
+    assert(sqlite3_column_int(evaluation_check, 1) == 1);
+    assert(sqlite3_column_int(evaluation_check, 2) == 2);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_close(evaluation_db) == SQLITE_OK);
 
     SqliteStore reopened(db_path);
     assert(reopened.open(&error));
