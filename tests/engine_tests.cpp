@@ -88,7 +88,7 @@ int main() {
 
     Settings brand_settings;
     brand_settings.brand_rules.push_back({
-        {"American Express", "AmericanExpress", "アメックス"},
+        {"American Express", "AmericanExpress", "アメックス", "AE ID"},
         {"americanexpress.com"}
     });
     Filter brand_filter(brand_settings);
@@ -97,14 +97,6 @@ int main() {
     amex_spoof.subject = "【American Express】次回のお支払い金額、変更期限をご確認ください";
     amex_spoof.body = "お支払い内容をご確認ください https://stpvpv.asia/login";
     const auto amex_result = brand_filter.classify(amex_spoof);
-    std::cerr << "AMEX diagnostic: score=" << amex_result.score
-              << " verdict=" << static_cast<int>(amex_result.verdict)
-              << " brand_subject=" << amex_result.brand_subject_match
-              << " brand_display=" << amex_result.brand_display_match
-              << " url_hosts=" << amex_result.brand_url_hosts_checked
-              << " url_mismatch=" << amex_result.brand_url_domain_mismatch << "\\n";
-    for (const auto& finding : amex_result.findings)
-        std::cerr << "  " << finding.rule << " +" << finding.score << "\\n";
     assert(amex_result.verdict == Verdict::Spam);
     assert(amex_result.brand_rules_checked == 1);
     assert(amex_result.brand_rule_matched);
