@@ -93,5 +93,11 @@ endif()
 
 add_executable(antispam_tests tests/engine_tests.cpp)
 target_link_libraries(antispam_tests PRIVATE antispam_engine antispam_storage antispam_pipeline)
+# The test suite uses assert() for checks; keep those checks active in Release CI.
+if(MSVC)
+    target_compile_options(antispam_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(antispam_tests PRIVATE -UNDEBUG)
+endif()
 enable_testing()
 add_test(NAME antispam_engine_tests COMMAND antispam_tests)
