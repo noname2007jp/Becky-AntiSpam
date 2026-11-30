@@ -70,6 +70,35 @@ bool begin(sqlite3* db, std::string* error) {
 }
 void rollback(sqlite3* db) { sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
 
+bool has_required_columns(sqlite3* db, const char* table,
+                          std::initializer_list<const char*> required,
+                          std::string* error) {
+    const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    Statement columns(db, sql.c_str());
+    if (!columns.ok()) {
+        set_error(db, error, "データベース構造を確認できません");
+        return false;
+    }
+    std::unordered_set<std::string> found;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
+        if (name) found.emplace(name);
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db, error, "データベース構造を読み込めません");
+        return false;
+    }
+    for (const auto* name : required) {
+        if (found.find(name) == found.end()) {
+            if (error) *error = std::string("データベースの必須カラムがありません: ") +
+                table + "." + name;
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 SqliteStore::SqliteStore(std::string database_path, std::size_t max_vocabulary)
@@ -141,8 +170,11 @@ bool SqliteStore::open(std::string* error) {
         }
         schema_version = sqlite3_column_int(version.get(), 0);
     }
-    if (schema_version > 2) {
-        if (error) *error = "未対応のデータベーススキーマです";
+    // Newer schema versions may add independent tables/columns. Accept a
+    // forward-version DB when the stable core tables still expose the columns
+    // this build requires. Never downgrade or rewrite user_version.
+    if (schema_version < 0) {
+        if (error) *error = "データベースのスキーマバージョンが不正です";
         close();
         return false;
     }
@@ -161,6 +193,17 @@ bool SqliteStore::open(std::string* error) {
             close();
             return false;
         }
+    }
+
+    if (!has_required_columns(db_, "meta", {"key", "value"}, error) ||
+        !has_required_columns(db_, "token_stats",
+            {"token", "spam_docs", "ham_docs", "last_seen_utc"}, error) ||
+        !has_required_columns(db_, "training_receipts",
+            {"message_hash", "label", "trained_utc"}, error) ||
+        !has_required_columns(db_, "evaluation_labels",
+            {"message_hash", "label", "labeled_utc"}, error)) {
+        close();
+        return false;
     }
     return true;
 }
