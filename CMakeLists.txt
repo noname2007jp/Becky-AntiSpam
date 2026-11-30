@@ -68,7 +68,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/plugin/BeckyAntiSpam.def
     )
     target_include_directories(becky_antispam_plugin PRIVATE
-        src/engine src/parser src/storage src/pipeline
+        src/engine src/parser src/storage src/pipeline src/crypto
     )
     target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32)
     set_target_properties(becky_antispam_plugin PROPERTIES
