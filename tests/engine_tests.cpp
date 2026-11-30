@@ -344,7 +344,7 @@ int main() {
     const char* forward_sql =
         "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
         "score,bayes_probability,predicted_utc) "
-        "VALUES('preserved-evaluation',NULL,1,0,0.0,0);"
+        "VALUES('dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',NULL,1,0,0.0,0);"
         "PRAGMA user_version=7;";
     assert(sqlite3_exec(forward_db, forward_sql, nullptr, nullptr, &forward_sql_error) == SQLITE_OK);
     sqlite3_free(forward_sql_error);
