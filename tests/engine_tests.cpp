@@ -342,10 +342,9 @@ int main() {
     assert(sqlite3_open(forward_path.c_str(), &forward_db) == SQLITE_OK);
     char* forward_sql_error = nullptr;
     const char* forward_sql =
-        "CREATE TABLE evaluation_results ("
-        "message_hash TEXT PRIMARY KEY, actual_label INTEGER, predicted_verdict INTEGER NOT NULL);"
-        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict) "
-        "VALUES('preserved-evaluation',NULL,1);"
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
+        "score,bayes_probability,predicted_utc) "
+        "VALUES('preserved-evaluation',NULL,1,0,0.0,0);"
         "PRAGMA user_version=7;";
     assert(sqlite3_exec(forward_db, forward_sql, nullptr, nullptr, &forward_sql_error) == SQLITE_OK);
     sqlite3_free(forward_sql_error);
