@@ -350,7 +350,12 @@ void evaluate_selected_messages(bool expected_spam) {
             // Hash exactly the same raw source representation used by train().
             // Upsert permits correcting a previously assigned evaluation label.
             const auto message_hash = beckyas::sha256_hex(raw);
-            if (!g_store->set_evaluation_label(message_hash, expected_spam, &error)) {
+            const auto& evaluation_model = g_pipeline->model();
+            if (!g_store->record_evaluation_result(
+                    message_hash, expected_spam, static_cast<int>(result.verdict),
+                    result.score, result.bayes_probability,
+                    evaluation_model.ham_samples(), evaluation_model.spam_samples(),
+                    &error)) {
                 ++failed;
                 operational_log("WARN", std::string("evaluation label save failed label=") + expected + ": " + error);
                 continue;
