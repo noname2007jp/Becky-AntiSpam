@@ -29,6 +29,8 @@ namespace {
 constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
 constexpr std::uint64_t kDefaultLogLimit = 5u * 1024u * 1024u;
 constexpr std::uint64_t kTestLogLimit = 20u * 1024u * 1024u;
+// Distinguishes the paired-evaluation diagnostic build from older installed DLLs.
+constexpr char kBuildId[] = "paired-evaluation-r2";
 
 struct PluginInfo {
     char name[80];
@@ -210,8 +212,8 @@ bool initialize_plugin() {
         ? spam_key[0] - L'a' + L'A' : spam_key[0];
     g_log_settings.enabled = GetPrivateProfileIntW(L"logging", L"enabled", 1, ini.c_str()) != 0;
     g_log_settings.test_mode = GetPrivateProfileIntW(L"test_mode", L"enabled", 0, ini.c_str()) != 0;
-    operational_log("INFO", std::string("startup logging=") +
-        (g_log_settings.enabled ? "on" : "off") + " test_mode=" +
+    operational_log("INFO", std::string("startup build_id=") + kBuildId +
+        " logging=" + (g_log_settings.enabled ? "on" : "off") + " test_mode=" +
         (g_log_settings.test_mode ? "on" : "off"));
 
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
@@ -296,7 +298,8 @@ void CALLBACK menu_train_spam(HWND, LPARAM) {
 
 // Record the user's ground-truth label for selected messages. This is
 // deliberately separate from train_selected_messages(): it updates only
-// evaluation_labels and never changes the Bayes training corpus.
+// evaluation_labels and evaluation_results in one transaction; it never changes
+// the Bayes training corpus.
 void evaluate_selected_messages(bool expected_spam) {
     const char* expected = expected_spam ? "spam" : "ham";
     try {
@@ -380,7 +383,7 @@ void evaluate_selected_messages(bool expected_spam) {
 
             const auto bayes_percent = static_cast<int>(
                 result.bayes_probability * 100.0 + 0.5);
-            operational_log("INFO", std::string("evaluation label=") + expected +
+            operational_log("INFO", std::string("evaluation result saved=paired label=") + expected +
                 " predicted=" + verdict +
                 " score=" + std::to_string(result.score) +
                 " bayes_probability=" + std::to_string(bayes_percent) + "%" +
@@ -391,6 +394,8 @@ void evaluate_selected_messages(bool expected_spam) {
         operational_log("INFO", std::string("evaluation labeling completed label=") + expected +
             " selected=" + std::to_string(selected) +
             " labeled=" + std::to_string(labeled) +
+            " saved_results=" + std::to_string(labeled) +
+            " failed_results=" + std::to_string(failed) +
             " predicted_ham=" + std::to_string(predicted_ham) +
             " predicted_review=" + std::to_string(predicted_review) +
             " predicted_spam=" + std::to_string(predicted_spam) +
