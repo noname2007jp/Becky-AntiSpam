@@ -30,7 +30,7 @@ constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
 constexpr std::uint64_t kDefaultLogLimit = 5u * 1024u * 1024u;
 constexpr std::uint64_t kTestLogLimit = 20u * 1024u * 1024u;
 // Distinguishes the paired-evaluation diagnostic build from older installed DLLs.
-constexpr char kBuildId[] = "paired-evaluation-r2";
+constexpr char kBuildId[] = "paired-evaluation-r3-unknown-neutral";
 
 struct PluginInfo {
     char name[80];
