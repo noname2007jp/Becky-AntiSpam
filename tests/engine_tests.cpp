@@ -203,6 +203,19 @@ int main() {
     assert(model.spam_probability("無料 賞金 当選") >
            model.spam_probability("会議 議事録"));
 
+    // Unknown tokens must not become Spam evidence solely because Ham has
+    // more training samples than Spam. Their contribution is neutral.
+    BayesianModel imbalanced;
+    for (int i = 0; i < 20; ++i) imbalanced.train("knownhamtoken", false);
+    for (int i = 0; i < 2; ++i) imbalanced.train("knownspamtoken", true);
+    const double prior_probability = imbalanced.spam_probability("");
+    const double unknown_probability = imbalanced.spam_probability(
+        "unseenalpha unseenbeta unseengamma unseendelta unseenepsilon");
+    assert(std::abs(unknown_probability - prior_probability) < 1e-12);
+    assert(unknown_probability < 0.2);
+    assert(imbalanced.spam_probability("knownspamtoken") >
+           imbalanced.spam_probability("knownhamtoken"));
+
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
     bounded.train("delta epsilon zeta", false);
