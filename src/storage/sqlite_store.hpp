@@ -42,6 +42,13 @@ public:
     // Evaluation labels are independent from Bayes training.
     bool set_evaluation_label(const std::string& message_hash, bool spam,
                               std::string* error = nullptr);
+    // Atomically persist ground truth and the classifier output without training.
+    // predicted_verdict: 0=Ham, 1=Review, 2=Spam.
+    bool record_evaluation_result(const std::string& message_hash, bool actual_spam,
+                                  int predicted_verdict, int score,
+                                  double bayes_probability,
+                                  std::size_t ham_samples, std::size_t spam_samples,
+                                  std::string* error = nullptr);
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
 

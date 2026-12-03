@@ -15,7 +15,7 @@ std::string lower(std::string value) {
     return value;
 }
 bool contains(const std::string& haystack, const std::string& needle) {
-    return lower(haystack).find(needle) != std::string::npos;
+    return lower(haystack).find(lower(needle)) != std::string::npos;
 }
 bool contains_any(const std::string& haystack, const std::vector<std::string>& needles) {
     return std::any_of(needles.begin(), needles.end(), [&](const std::string& needle) {
@@ -195,8 +195,12 @@ double BayesianModel::spam_probability(const std::string& text) const {
     for (const auto& word : tokenize(text)) unique.insert(word);
     for (const auto& word : unique) {
         const auto it = words_.find(word);
-        const double s = it == words_.end() ? 0.0 : static_cast<double>(it->second.spam);
-        const double h = it == words_.end() ? 0.0 : static_cast<double>(it->second.ham);
+        // A token absent from the learned vocabulary carries no class evidence.
+        // Applying class-dependent smoothing to unknown tokens biases messages
+        // toward the less-sampled class (often Spam) merely because they are long.
+        if (it == words_.end()) continue;
+        const double s = static_cast<double>(it->second.spam);
+        const double h = static_cast<double>(it->second.ham);
         const double p_s = (s + 1.0) / (static_cast<double>(spam_samples_) + 2.0);
         const double p_h = (h + 1.0) / (static_cast<double>(ham_samples_) + 2.0);
         log_spam += std::log(p_s);
