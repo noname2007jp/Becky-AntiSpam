@@ -411,9 +411,10 @@ int main() {
         "sum(CASE WHEN actual_label=0 THEN 1 ELSE 0 END) FROM evaluation_results",
         -1, &evaluation_check, nullptr) == SQLITE_OK);
     assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
-    assert(sqlite3_column_int(evaluation_check, 0) == 3);
+    // Includes the legacy unlabeled snapshot plus three evaluated messages.
+    assert(sqlite3_column_int(evaluation_check, 0) == 4);
     assert(sqlite3_column_int(evaluation_check, 1) == 1);
-    assert(sqlite3_column_int(evaluation_check, 2) == 2);
+    assert(sqlite3_column_int(evaluation_check, 2) == 3);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_prepare_v2(evaluation_db,
         "SELECT predicted_verdict,actual_label FROM evaluation_results WHERE message_hash=?1",
