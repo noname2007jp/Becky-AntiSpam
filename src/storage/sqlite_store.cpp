@@ -254,6 +254,26 @@ bool SqliteStore::open(std::string* error) {
         return false;
     }
 
+    // Privacy-safe analysis metadata: aggregate token counts and rule IDs only.
+    if (!exec(db_,
+        "CREATE TABLE IF NOT EXISTS evaluation_diagnostics ("
+        " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
+        " token_count INTEGER NOT NULL DEFAULT 0,"
+        " known_token_count INTEGER NOT NULL DEFAULT 0,"
+        " ascii_tokens INTEGER NOT NULL DEFAULT 0,"
+        " non_ascii_tokens INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS evaluation_rule_findings ("
+        " message_hash TEXT NOT NULL CHECK(length(message_hash)=64),"
+        " rule_id TEXT NOT NULL,"
+        " score INTEGER NOT NULL,"
+        " PRIMARY KEY(message_hash,rule_id));"
+        "CREATE INDEX IF NOT EXISTS idx_eval_rule_findings_rule "
+        "ON evaluation_rule_findings(rule_id);",
+        error)) {
+        close();
+        return false;
+    }
+
     // Older evaluation databases may predate shadow-Bayes columns. Add only
     // the missing diagnostic columns; preserve all existing evaluation rows.
     if (!ensure_column(db_, "evaluation_results", "bayes_corr_probability",
@@ -600,6 +620,99 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
         rollback(db_);
         return false;
     }
+    return true;
+}
+
+bool SqliteStore::record_evaluation_diagnostics(
+    const std::string& message_hash, const EvaluationDiagnostics& diagnostics,
+    std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    if (!valid_hash(message_hash) || diagnostics.known_token_count > diagnostics.token_count ||
+        diagnostics.findings.size() > 256) {
+        if (error) *error = "評価診断データが不正です";
+        return false;
+    }
+    const auto hash = normalize_hash(message_hash);
+    if (!begin(db_, error)) return false;
+    Statement profile(db_,
+        "INSERT INTO evaluation_diagnostics(message_hash,token_count,known_token_count,ascii_tokens,non_ascii_tokens) "
+        "VALUES(?1,?2,?3,?4,?5) ON CONFLICT(message_hash) DO UPDATE SET "
+        "token_count=excluded.token_count,known_token_count=excluded.known_token_count,"
+        "ascii_tokens=excluded.ascii_tokens,non_ascii_tokens=excluded.non_ascii_tokens");
+    if (!profile.ok()) { set_error(db_, error, "評価診断SQLを準備できません"); rollback(db_); return false; }
+    sqlite3_bind_text(profile.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+    const auto bind_size=[&](int i,std::size_t n){sqlite3_bind_int64(profile.get(),i,static_cast<sqlite3_int64>(
+        std::min<std::size_t>(n,static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));};
+    bind_size(2,diagnostics.token_count); bind_size(3,diagnostics.known_token_count);
+    bind_size(4,diagnostics.ascii_tokens); bind_size(5,diagnostics.non_ascii_tokens);
+    if(sqlite3_step(profile.get())!=SQLITE_DONE){set_error(db_,error,"評価診断を保存できません");rollback(db_);return false;}
+    Statement del(db_,"DELETE FROM evaluation_rule_findings WHERE message_hash=?1");
+    if(!del.ok()){set_error(db_,error,"既存ルール診断を削除できません");rollback(db_);return false;}
+    sqlite3_bind_text(del.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+    if(sqlite3_step(del.get())!=SQLITE_DONE){set_error(db_,error,"既存ルール診断を更新できません");rollback(db_);return false;}
+    Statement ins(db_,"INSERT INTO evaluation_rule_findings(message_hash,rule_id,score) VALUES(?1,?2,?3)");
+    if(!ins.ok()){set_error(db_,error,"ルール診断SQLを準備できません");rollback(db_);return false;}
+    for(const auto& item:diagnostics.findings){
+        if(item.rule.empty()||item.rule.size()>128) continue;
+        sqlite3_reset(ins.get());sqlite3_clear_bindings(ins.get());
+        sqlite3_bind_text(ins.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins.get(),2,item.rule.c_str(),-1,SQLITE_TRANSIENT);
+        sqlite3_bind_int(ins.get(),3,item.score);
+        if(sqlite3_step(ins.get())!=SQLITE_DONE){set_error(db_,error,"ルール診断を保存できません");rollback(db_);return false;}
+    }
+    if(!exec(db_,"COMMIT",error)){rollback(db_);return false;}
+    return true;
+}
+
+bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* error) const {
+    if(!db_){if(error)*error="データベースが開かれていません";return false;}
+    a={};
+    Statement q(db_,
+        "SELECT COUNT(*),SUM(CASE WHEN e.actual_label=0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 AND e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN e.bayes_corr_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(d.token_count-d.known_token_count AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN e.bayes_corr_probability END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN "
+        "CAST(d.token_count-d.known_token_count AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(d.non_ascii_tokens AS REAL)/NULLIF(d.token_count,0) END) "
+        "FROM evaluation_results e LEFT JOIN evaluation_diagnostics d ON d.message_hash=e.message_hash "
+        "WHERE e.actual_label IS NOT NULL");
+    if(!q.ok()||sqlite3_step(q.get())!=SQLITE_ROW){set_error(db_,error,"評価分析サマリーを読み込めません");return false;}
+    const auto n=[&](int c){return static_cast<std::size_t>(std::max<sqlite3_int64>(0,sqlite3_column_int64(q.get(),c)));};
+    const auto v=[&](int c){double x=sqlite3_column_double(q.get(),c);return std::isfinite(x)?x:0.0;};
+    a.labeled_samples=n(0);a.ham_samples=n(1);a.spam_samples=n(2);
+    a.false_positive_spam=n(3);a.false_positive_review=n(4);
+    a.false_negative_ham=n(5);a.spam_review=n(6);
+    a.false_positive_avg_bayes=v(7);a.false_positive_avg_shadow=v(8);
+    a.false_positive_avg_unknown_ratio=v(9);a.false_negative_avg_bayes=v(10);
+    a.false_negative_avg_shadow=v(11);a.false_negative_avg_unknown_ratio=v(12);
+    a.false_positive_avg_non_ascii_ratio=v(13);
+    Statement rules(db_,
+        "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
+        "FROM evaluation_rule_findings r JOIN evaluation_results e ON e.message_hash=r.message_hash "
+        "WHERE e.actual_label=0 GROUP BY r.rule_id "
+        "ORDER BY SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END) DESC,"
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) DESC LIMIT 10");
+    if(!rules.ok()){set_error(db_,error,"誤判定ルール分析SQLを準備できません");return false;}
+    int rc;
+    while((rc=sqlite3_step(rules.get()))==SQLITE_ROW){
+        RuleImpact x;const auto* p=reinterpret_cast<const char*>(sqlite3_column_text(rules.get(),0));
+        if(p)x.rule=p;x.ham_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),1)));
+        x.false_positive_spam_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),2)));
+        x.false_positive_review_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),3)));
+        a.false_positive_rules.push_back(std::move(x));
+    }
+    if(rc!=SQLITE_DONE){set_error(db_,error,"誤判定ルール分析を読み込めません");return false;}
     return true;
 }
 
