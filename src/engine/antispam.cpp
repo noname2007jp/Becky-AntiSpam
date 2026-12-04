@@ -185,6 +185,15 @@ void BayesianModel::decay(double factor) {
     }
 }
 
+std::size_t BayesianModel::known_token_count(const std::vector<std::string>& tokens) const {
+    std::unordered_set<std::string> unique(tokens.begin(), tokens.end());
+    std::size_t count = 0;
+    for (const auto& token : unique) {
+        if (words_.find(token) != words_.end()) ++count;
+    }
+    return count;
+}
+
 double BayesianModel::spam_probability(const std::string& text) const {
     if (spam_samples_ + ham_samples_ == 0) return 0.0;
     const double prior = (static_cast<double>(spam_samples_) + 1.0) /
