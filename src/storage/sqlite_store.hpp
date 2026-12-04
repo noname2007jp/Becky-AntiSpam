@@ -53,6 +53,9 @@ struct EvaluationAnalysis {
     double false_positive_avg_non_ascii_ratio = 0.0;
     double false_positive_avg_spam_prior = 0.0;
     std::size_t false_positive_extreme_bayes = 0;
+    std::size_t false_positive_shadow_paired_samples = 0;
+    double false_positive_paired_avg_bayes = 0.0;
+    double false_positive_paired_avg_shadow = 0.0;
     std::size_t false_positive_shadow_reduced = 0;
     std::vector<RuleImpact> false_positive_rules;
 };
