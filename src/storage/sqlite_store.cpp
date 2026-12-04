@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <filesystem>
+#include <initializer_list>
 #include <exception>
 #include <limits>
 #include <string>
@@ -69,6 +71,66 @@ bool begin(sqlite3* db, std::string* error) {
     return exec(db, "BEGIN IMMEDIATE", error);
 }
 void rollback(sqlite3* db) { sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
+
+bool has_required_columns(sqlite3* db, const char* table,
+                          std::initializer_list<const char*> required,
+                          std::string* error) {
+    const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    Statement columns(db, sql.c_str());
+    if (!columns.ok()) {
+        set_error(db, error, "データベース構造を確認できません");
+        return false;
+    }
+    std::unordered_set<std::string> found;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
+        if (name) found.emplace(name);
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db, error, "データベース構造を読み込めません");
+        return false;
+    }
+    for (const auto* name : required) {
+        if (found.find(name) == found.end()) {
+            if (error) *error = std::string("データベースの必須カラムがありません: ") +
+                table + "." + name;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ensure_column(sqlite3* db, const char* table, const char* column,
+                   const char* definition, std::string* error) {
+    bool found = false;
+    {
+        const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+        Statement columns(db, sql.c_str());
+        if (!columns.ok()) {
+            set_error(db, error, "データベース構造を確認できません");
+            return false;
+        }
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
+            const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
+            if (name && std::string(name) == column) {
+                found = true;
+                break;
+            }
+        }
+        if (!found && rc != SQLITE_DONE) {
+            set_error(db, error, "データベース構造を読み込めません");
+            return false;
+        }
+    }
+    if (found) return true;
+
+    // Finalize PRAGMA table_info before changing the schema.
+    const std::string alter = std::string("ALTER TABLE ") + table +
+        " ADD COLUMN " + column + " " + definition;
+    return exec(db, alter.c_str(), error);
+}
 
 } // namespace
 
@@ -141,8 +203,11 @@ bool SqliteStore::open(std::string* error) {
         }
         schema_version = sqlite3_column_int(version.get(), 0);
     }
-    if (schema_version > 2) {
-        if (error) *error = "未対応のデータベーススキーマです";
+    // Newer schema versions may add independent tables/columns. Accept a
+    // forward-version DB when the stable core tables still expose the columns
+    // this build requires. Never downgrade or rewrite user_version.
+    if (schema_version < 0) {
+        if (error) *error = "データベースのスキーマバージョンが不正です";
         close();
         return false;
     }
@@ -161,6 +226,75 @@ bool SqliteStore::open(std::string* error) {
             close();
             return false;
         }
+    }
+
+    // Keep classifier snapshots alongside ground-truth labels. Existing schema-v7
+    // databases may already have a richer version of this table; IF NOT EXISTS
+    // preserves it and this implementation writes only the stable core columns.
+    if (!exec(db_,
+        "CREATE TABLE IF NOT EXISTS evaluation_results ("
+        " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
+        " actual_label INTEGER CHECK(actual_label IN (0,1)),"
+        " predicted_verdict INTEGER NOT NULL CHECK(predicted_verdict IN (0,1,2)),"
+        " score INTEGER NOT NULL,"
+        " bayes_probability REAL NOT NULL,"
+        " ham_samples INTEGER NOT NULL DEFAULT 0,"
+        " spam_samples INTEGER NOT NULL DEFAULT 0,"
+        " predicted_utc INTEGER NOT NULL,"
+        " labeled_utc INTEGER,"
+        " comparison_score INTEGER NOT NULL DEFAULT 0,"
+        " comparison_verdict INTEGER,"
+        " diagnostic_case INTEGER NOT NULL DEFAULT 0,"
+        " comparison_v2_verdict INTEGER,"
+        " bayes_corr_probability REAL,"
+        " bayes_corr_evidence REAL,"
+        " bayes_corr_features INTEGER NOT NULL DEFAULT 0);",
+        error)) {
+        close();
+        return false;
+    }
+
+    // Privacy-safe analysis metadata: aggregate token counts and rule IDs only.
+    if (!exec(db_,
+        "CREATE TABLE IF NOT EXISTS evaluation_diagnostics ("
+        " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
+        " token_count INTEGER NOT NULL DEFAULT 0,"
+        " known_token_count INTEGER NOT NULL DEFAULT 0,"
+        " ascii_tokens INTEGER NOT NULL DEFAULT 0,"
+        " non_ascii_tokens INTEGER NOT NULL DEFAULT 0);"
+        "CREATE TABLE IF NOT EXISTS evaluation_rule_findings ("
+        " message_hash TEXT NOT NULL CHECK(length(message_hash)=64),"
+        " rule_id TEXT NOT NULL,"
+        " score INTEGER NOT NULL,"
+        " PRIMARY KEY(message_hash,rule_id));"
+        "CREATE INDEX IF NOT EXISTS idx_eval_rule_findings_rule "
+        "ON evaluation_rule_findings(rule_id);",
+        error)) {
+        close();
+        return false;
+    }
+
+    // Older evaluation databases may predate shadow-Bayes columns. Add only
+    // the missing diagnostic columns; preserve all existing evaluation rows.
+    if (!ensure_column(db_, "evaluation_results", "bayes_corr_probability",
+                       "REAL", error) ||
+        !ensure_column(db_, "evaluation_results", "bayes_corr_evidence",
+                       "REAL", error) ||
+        !ensure_column(db_, "evaluation_results", "bayes_corr_features",
+                       "INTEGER NOT NULL DEFAULT 0", error)) {
+        close();
+        return false;
+    }
+
+    if (!has_required_columns(db_, "meta", {"key", "value"}, error) ||
+        !has_required_columns(db_, "token_stats",
+            {"token", "spam_docs", "ham_docs", "last_seen_utc"}, error) ||
+        !has_required_columns(db_, "training_receipts",
+            {"message_hash", "label", "trained_utc"}, error) ||
+        !has_required_columns(db_, "evaluation_labels",
+            {"message_hash", "label", "labeled_utc"}, error)) {
+        close();
+        return false;
     }
     return true;
 }
@@ -368,6 +502,239 @@ bool SqliteStore::set_evaluation_label(const std::string& message_hash,
     return true;
 }
 
+bool SqliteStore::record_evaluation_result(const std::string& message_hash,
+                                                bool actual_spam,
+                                                int predicted_verdict,
+                                                int score,
+                                                double bayes_probability,
+                                                std::size_t ham_samples,
+                                                std::size_t spam_samples,
+                                                std::string* error) {
+    return record_evaluation_result(message_hash, actual_spam, predicted_verdict,
+        score, bayes_probability, ham_samples, spam_samples, 0.0, 0.0, 0, error);
+}
+
+bool SqliteStore::record_evaluation_result(const std::string& message_hash,
+                                                bool actual_spam,
+                                                int predicted_verdict,
+                                                int score,
+                                                double bayes_probability,
+                                                std::size_t ham_samples,
+                                                std::size_t spam_samples,
+                                                double bayes_corr_probability,
+                                                double bayes_corr_evidence,
+                                                std::size_t bayes_corr_features,
+                                                std::string* error) {
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (!valid_hash(message_hash)) {
+        if (error) *error = "message_hashにはSHA-256の64桁16進数を指定してください";
+        return false;
+    }
+    if (predicted_verdict < 0 || predicted_verdict > 2 ||
+        !std::isfinite(bayes_probability) ||
+        bayes_probability < 0.0 || bayes_probability > 1.0 ||
+        !std::isfinite(bayes_corr_probability) ||
+        bayes_corr_probability < 0.0 || bayes_corr_probability > 1.0 ||
+        !std::isfinite(bayes_corr_evidence)) {
+        if (error) *error = "評価結果の判定値またはBayes確率が不正です";
+        return false;
+    }
+    if (!has_required_columns(db_, "evaluation_results",
+            {"message_hash", "actual_label", "predicted_verdict", "score",
+             "bayes_probability", "ham_samples", "spam_samples",
+             "predicted_utc", "labeled_utc", "bayes_corr_probability",
+             "bayes_corr_evidence", "bayes_corr_features"}, error)) {
+        return false;
+    }
+    if (!begin(db_, error)) return false;
+
+    const auto hash = normalize_hash(message_hash);
+    const auto timestamp = now_utc();
+    Statement label(db_,
+        "INSERT INTO evaluation_labels(message_hash,label,labeled_utc) VALUES(?1,?2,?3) "
+        "ON CONFLICT(message_hash) DO UPDATE SET "
+        "label=excluded.label,labeled_utc=excluded.labeled_utc");
+    if (!label.ok()) {
+        set_error(db_, error, "評価ラベルSQLを準備できません");
+        rollback(db_);
+        return false;
+    }
+    sqlite3_bind_text(label.get(), 1, hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(label.get(), 2, actual_spam ? 1 : 0);
+    sqlite3_bind_int64(label.get(), 3, timestamp);
+    if (sqlite3_step(label.get()) != SQLITE_DONE) {
+        set_error(db_, error, "評価ラベルを保存できません");
+        rollback(db_);
+        return false;
+    }
+
+    Statement result(db_,
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
+        "score,bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc,"
+        "bayes_corr_probability,bayes_corr_evidence,bayes_corr_features) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11) "
+        "ON CONFLICT(message_hash) DO UPDATE SET "
+        "actual_label=excluded.actual_label,"
+        "predicted_verdict=excluded.predicted_verdict,"
+        "score=excluded.score,"
+        "bayes_probability=excluded.bayes_probability,"
+        "ham_samples=excluded.ham_samples,"
+        "spam_samples=excluded.spam_samples,"
+        "predicted_utc=excluded.predicted_utc,"
+        "labeled_utc=excluded.labeled_utc,"
+        "bayes_corr_probability=excluded.bayes_corr_probability,"
+        "bayes_corr_evidence=excluded.bayes_corr_evidence,"
+        "bayes_corr_features=excluded.bayes_corr_features");
+    if (!result.ok()) {
+        set_error(db_, error, "評価結果SQLを準備できません");
+        rollback(db_);
+        return false;
+    }
+    sqlite3_bind_text(result.get(), 1, hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(result.get(), 2, actual_spam ? 1 : 0);
+    sqlite3_bind_int(result.get(), 3, predicted_verdict);
+    sqlite3_bind_int(result.get(), 4, score);
+    sqlite3_bind_double(result.get(), 5, bayes_probability);
+    sqlite3_bind_int64(result.get(), 6, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(ham_samples,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
+    sqlite3_bind_int64(result.get(), 7, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(spam_samples,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
+    sqlite3_bind_int64(result.get(), 8, timestamp);
+    sqlite3_bind_double(result.get(), 9, bayes_corr_probability);
+    sqlite3_bind_double(result.get(), 10, bayes_corr_evidence);
+    sqlite3_bind_int64(result.get(), 11, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(bayes_corr_features,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
+    if (sqlite3_step(result.get()) != SQLITE_DONE) {
+        set_error(db_, error, "評価結果を保存できません");
+        rollback(db_);
+        return false;
+    }
+
+    if (!exec(db_, "COMMIT", error)) {
+        rollback(db_);
+        return false;
+    }
+    return true;
+}
+
+bool SqliteStore::record_evaluation_diagnostics(
+    const std::string& message_hash, const EvaluationDiagnostics& diagnostics,
+    std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    if (!valid_hash(message_hash) || diagnostics.known_token_count > diagnostics.token_count ||
+        diagnostics.findings.size() > 256) {
+        if (error) *error = "評価診断データが不正です";
+        return false;
+    }
+    const auto hash = normalize_hash(message_hash);
+    if (!begin(db_, error)) return false;
+    Statement profile(db_,
+        "INSERT INTO evaluation_diagnostics(message_hash,token_count,known_token_count,ascii_tokens,non_ascii_tokens) "
+        "VALUES(?1,?2,?3,?4,?5) ON CONFLICT(message_hash) DO UPDATE SET "
+        "token_count=excluded.token_count,known_token_count=excluded.known_token_count,"
+        "ascii_tokens=excluded.ascii_tokens,non_ascii_tokens=excluded.non_ascii_tokens");
+    if (!profile.ok()) { set_error(db_, error, "評価診断SQLを準備できません"); rollback(db_); return false; }
+    sqlite3_bind_text(profile.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+    const auto bind_size=[&](int i,std::size_t n){sqlite3_bind_int64(profile.get(),i,static_cast<sqlite3_int64>(
+        std::min<std::size_t>(n,static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));};
+    bind_size(2,diagnostics.token_count); bind_size(3,diagnostics.known_token_count);
+    bind_size(4,diagnostics.ascii_tokens); bind_size(5,diagnostics.non_ascii_tokens);
+    if(sqlite3_step(profile.get())!=SQLITE_DONE){set_error(db_,error,"評価診断を保存できません");rollback(db_);return false;}
+    Statement del(db_,"DELETE FROM evaluation_rule_findings WHERE message_hash=?1");
+    if(!del.ok()){set_error(db_,error,"既存ルール診断を削除できません");rollback(db_);return false;}
+    sqlite3_bind_text(del.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+    if(sqlite3_step(del.get())!=SQLITE_DONE){set_error(db_,error,"既存ルール診断を更新できません");rollback(db_);return false;}
+    Statement ins(db_,"INSERT INTO evaluation_rule_findings(message_hash,rule_id,score) VALUES(?1,?2,?3) "
+        "ON CONFLICT(message_hash,rule_id) DO UPDATE SET score=excluded.score");
+    if(!ins.ok()){set_error(db_,error,"ルール診断SQLを準備できません");rollback(db_);return false;}
+    for(const auto& item:diagnostics.findings){
+        if(item.rule.empty()||item.rule.size()>128) continue;
+        sqlite3_reset(ins.get());sqlite3_clear_bindings(ins.get());
+        sqlite3_bind_text(ins.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
+        sqlite3_bind_text(ins.get(),2,item.rule.c_str(),-1,SQLITE_TRANSIENT);
+        sqlite3_bind_int(ins.get(),3,item.score);
+        if(sqlite3_step(ins.get())!=SQLITE_DONE){set_error(db_,error,"ルール診断を保存できません");rollback(db_);return false;}
+    }
+    if(!exec(db_,"COMMIT",error)){rollback(db_);return false;}
+    return true;
+}
+
+bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* error) const {
+    if(!db_){if(error)*error="データベースが開かれていません";return false;}
+    a={};
+    Statement q(db_,
+        "SELECT COUNT(*),SUM(CASE WHEN e.actual_label=0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=1 AND e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN e.bayes_corr_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(d.token_count-d.known_token_count AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN e.bayes_corr_probability END),"
+        "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN "
+        "CAST(d.token_count-d.known_token_count AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(d.non_ascii_tokens AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(e.spam_samples AS REAL)/NULLIF(e.ham_samples+e.spam_samples,0) END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND e.bayes_probability>=0.95 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL AND "
+        "e.bayes_probability-e.bayes_corr_probability>=0.20 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN 1 ELSE 0 END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN e.bayes_corr_probability END) "
+        "FROM evaluation_results e LEFT JOIN evaluation_diagnostics d ON d.message_hash=e.message_hash "
+        "WHERE e.actual_label IS NOT NULL");
+    if(!q.ok()||sqlite3_step(q.get())!=SQLITE_ROW){set_error(db_,error,"評価分析サマリーを読み込めません");return false;}
+    const auto n=[&](int c){return static_cast<std::size_t>(std::max<sqlite3_int64>(0,sqlite3_column_int64(q.get(),c)));};
+    const auto v=[&](int c){double x=sqlite3_column_double(q.get(),c);return std::isfinite(x)?x:0.0;};
+    a.labeled_samples=n(0);a.ham_samples=n(1);a.spam_samples=n(2);
+    a.false_positive_spam=n(3);a.false_positive_review=n(4);
+    a.false_negative_ham=n(5);a.spam_review=n(6);
+    a.false_positive_avg_bayes=v(7);a.false_positive_avg_shadow=v(8);
+    a.false_positive_avg_unknown_ratio=v(9);a.false_negative_avg_bayes=v(10);
+    a.false_negative_avg_shadow=v(11);a.false_negative_avg_unknown_ratio=v(12);
+    a.false_positive_avg_non_ascii_ratio=v(13);
+    a.false_positive_avg_spam_prior=v(14);
+    a.false_positive_extreme_bayes=n(15);
+    a.false_positive_shadow_reduced=n(16);
+    a.false_positive_shadow_paired_samples=n(17);
+    a.false_positive_paired_avg_bayes=v(18);
+    a.false_positive_paired_avg_shadow=v(19);
+    Statement rules(db_,
+        "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
+        "FROM evaluation_rule_findings r JOIN evaluation_results e ON e.message_hash=r.message_hash "
+        "WHERE e.actual_label=0 GROUP BY r.rule_id "
+        "ORDER BY SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END) DESC,"
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) DESC LIMIT 10");
+    if(!rules.ok()){set_error(db_,error,"誤判定ルール分析SQLを準備できません");return false;}
+    int rc;
+    while((rc=sqlite3_step(rules.get()))==SQLITE_ROW){
+        RuleImpact x;const auto* p=reinterpret_cast<const char*>(sqlite3_column_text(rules.get(),0));
+        if(p)x.rule=p;x.ham_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),1)));
+        x.false_positive_spam_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),2)));
+        x.false_positive_review_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),3)));
+        a.false_positive_rules.push_back(std::move(x));
+    }
+    if(rc!=SQLITE_DONE){set_error(db_,error,"誤判定ルール分析を読み込めません");return false;}
+    return true;
+}
+
 bool SqliteStore::load_model(BayesianModel& model, std::string* error) const {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
@@ -455,6 +822,72 @@ bool SqliteStore::get_stats(StoreStats& stats, std::string* error) const {
     if (size_error) {
         if (error) *error = size_error.message();
         return false;
+    }
+    return true;
+}
+
+bool SqliteStore::get_bayes_probability_metrics(
+    BayesProbabilityMetrics& metrics, std::string* error) const {
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+
+    metrics = {};
+    Statement rows(db_,
+        "SELECT actual_label,bayes_probability,bayes_corr_probability "
+        "FROM evaluation_results "
+        "WHERE actual_label IS NOT NULL AND bayes_corr_probability IS NOT NULL");
+    if (!rows.ok()) {
+        set_error(db_, error, "Bayes比較評価SQLを準備できません");
+        return false;
+    }
+
+    constexpr double epsilon = 1e-6;
+    double current_brier = 0.0;
+    double correlation_brier = 0.0;
+    double current_log_loss = 0.0;
+    double correlation_log_loss = 0.0;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+        const int actual = sqlite3_column_int(rows.get(), 0);
+        const double current = sqlite3_column_double(rows.get(), 1);
+        const double correlation = sqlite3_column_double(rows.get(), 2);
+        if ((actual != 0 && actual != 1) ||
+            !std::isfinite(current) || current < 0.0 || current > 1.0 ||
+            !std::isfinite(correlation) || correlation < 0.0 || correlation > 1.0) {
+            if (error) *error = "評価DBに不正なBayes確率または正解ラベルがあります";
+            return false;
+        }
+
+        const double target = actual == 1 ? 1.0 : 0.0;
+        const double current_delta = current - target;
+        const double correlation_delta = correlation - target;
+        current_brier += current_delta * current_delta;
+        correlation_brier += correlation_delta * correlation_delta;
+
+        const double current_clamped = std::clamp(current, epsilon, 1.0 - epsilon);
+        const double correlation_clamped = std::clamp(correlation, epsilon, 1.0 - epsilon);
+        current_log_loss -= target * std::log(current_clamped) +
+            (1.0 - target) * std::log(1.0 - current_clamped);
+        correlation_log_loss -= target * std::log(correlation_clamped) +
+            (1.0 - target) * std::log(1.0 - correlation_clamped);
+
+        ++metrics.samples;
+        if (actual == 1) ++metrics.spam_samples;
+        else ++metrics.ham_samples;
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "Bayes比較評価データを読み込めません");
+        return false;
+    }
+
+    if (metrics.samples != 0) {
+        const double divisor = static_cast<double>(metrics.samples);
+        metrics.current_brier_score = current_brier / divisor;
+        metrics.correlation_brier_score = correlation_brier / divisor;
+        metrics.current_log_loss = current_log_loss / divisor;
+        metrics.correlation_log_loss = correlation_log_loss / divisor;
     }
     return true;
 }

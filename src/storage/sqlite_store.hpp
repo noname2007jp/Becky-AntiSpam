@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct sqlite3;
 
@@ -18,6 +19,55 @@ struct StoreStats {
     std::size_t vocabulary_size = 0;
     std::size_t training_receipts = 0;
     std::uint64_t database_bytes = 0;
+};
+
+struct EvaluationDiagnostics {
+    std::size_t token_count = 0;
+    std::size_t known_token_count = 0;
+    std::size_t ascii_tokens = 0;
+    std::size_t non_ascii_tokens = 0;
+    std::vector<Finding> findings;
+};
+
+struct RuleImpact {
+    std::string rule;
+    std::size_t ham_hits = 0;
+    std::size_t false_positive_spam_hits = 0;
+    std::size_t false_positive_review_hits = 0;
+};
+
+struct EvaluationAnalysis {
+    std::size_t labeled_samples = 0;
+    std::size_t ham_samples = 0;
+    std::size_t spam_samples = 0;
+    std::size_t false_positive_spam = 0;
+    std::size_t false_positive_review = 0;
+    std::size_t false_negative_ham = 0;
+    std::size_t spam_review = 0;
+    double false_positive_avg_bayes = 0.0;
+    double false_positive_avg_shadow = 0.0;
+    double false_positive_avg_unknown_ratio = 0.0;
+    double false_negative_avg_bayes = 0.0;
+    double false_negative_avg_shadow = 0.0;
+    double false_negative_avg_unknown_ratio = 0.0;
+    double false_positive_avg_non_ascii_ratio = 0.0;
+    double false_positive_avg_spam_prior = 0.0;
+    std::size_t false_positive_extreme_bayes = 0;
+    std::size_t false_positive_shadow_paired_samples = 0;
+    double false_positive_paired_avg_bayes = 0.0;
+    double false_positive_paired_avg_shadow = 0.0;
+    std::size_t false_positive_shadow_reduced = 0;
+    std::vector<RuleImpact> false_positive_rules;
+};
+
+struct BayesProbabilityMetrics {
+    std::size_t samples = 0;
+    std::size_t spam_samples = 0;
+    std::size_t ham_samples = 0;
+    double current_brier_score = 0.0;
+    double correlation_brier_score = 0.0;
+    double current_log_loss = 0.0;
+    double correlation_log_loss = 0.0;
 };
 
 class SqliteStore {
@@ -42,8 +92,32 @@ public:
     // Evaluation labels are independent from Bayes training.
     bool set_evaluation_label(const std::string& message_hash, bool spam,
                               std::string* error = nullptr);
+    // Atomically persist ground truth and the classifier output without training.
+    // predicted_verdict: 0=Ham, 1=Review, 2=Spam.
+    bool record_evaluation_result(const std::string& message_hash, bool actual_spam,
+                                  int predicted_verdict, int score,
+                                  double bayes_probability,
+                                  std::size_t ham_samples, std::size_t spam_samples,
+                                  std::string* error = nullptr);
+    bool record_evaluation_result(const std::string& message_hash, bool actual_spam,
+                                  int predicted_verdict, int score,
+                                  double bayes_probability,
+                                  std::size_t ham_samples, std::size_t spam_samples,
+                                  double bayes_corr_probability,
+                                  double bayes_corr_evidence,
+                                  std::size_t bayes_corr_features,
+                                  std::string* error);
+    bool record_evaluation_diagnostics(const std::string& message_hash,
+                                       const EvaluationDiagnostics& diagnostics,
+                                       std::string* error = nullptr);
+    bool get_evaluation_analysis(EvaluationAnalysis& analysis,
+                                 std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
+    // Compare current and shadow Bayes probabilities against persisted ground truth.
+    // Rows without a shadow probability (older evaluations) are excluded.
+    bool get_bayes_probability_metrics(BayesProbabilityMetrics& metrics,
+                                       std::string* error = nullptr) const;
 
     // Removes rare/excess vocabulary and receipts older than receipt_retention_days.
     bool compact(std::size_t max_vocabulary,

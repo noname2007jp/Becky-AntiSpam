@@ -6,6 +6,7 @@
 #include "sqlite_store.hpp"
 #include "tokenizer.hpp"
 #include "data_paths.hpp"
+#include "sha256.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -28,6 +29,8 @@ namespace {
 constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
 constexpr std::uint64_t kDefaultLogLimit = 5u * 1024u * 1024u;
 constexpr std::uint64_t kTestLogLimit = 20u * 1024u * 1024u;
+// Distinguishes the paired-evaluation diagnostic build from older installed DLLs.
+constexpr char kBuildId[] = "paired-evaluation-r5-auto-analysis";
 
 struct PluginInfo {
     char name[80];
@@ -209,8 +212,8 @@ bool initialize_plugin() {
         ? spam_key[0] - L'a' + L'A' : spam_key[0];
     g_log_settings.enabled = GetPrivateProfileIntW(L"logging", L"enabled", 1, ini.c_str()) != 0;
     g_log_settings.test_mode = GetPrivateProfileIntW(L"test_mode", L"enabled", 0, ini.c_str()) != 0;
-    operational_log("INFO", std::string("startup logging=") +
-        (g_log_settings.enabled ? "on" : "off") + " test_mode=" +
+    operational_log("INFO", std::string("startup build_id=") + kBuildId +
+        " logging=" + (g_log_settings.enabled ? "on" : "off") + " test_mode=" +
         (g_log_settings.test_mode ? "on" : "off"));
 
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
@@ -293,6 +296,240 @@ void CALLBACK menu_train_spam(HWND, LPARAM) {
     train_selected_messages(true, "context-menu");
 }
 
+// Record the user's ground-truth label for selected messages. This is
+// deliberately separate from train_selected_messages(): it updates only
+// evaluation_labels and evaluation_results in one transaction; it never changes
+// the Bayes training corpus.
+void evaluate_selected_messages(bool expected_spam) {
+    const char* expected = expected_spam ? "spam" : "ham";
+    try {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_pipeline && !initialize_plugin()) {
+            operational_log("ERROR", std::string("evaluation labeling skipped: pipeline unavailable label=") + expected);
+            MessageBoxW(nullptr, L"判定エンジンを初期化できませんでした。",
+                        L"Becky AntiSpam - 評価", MB_OK | MB_ICONERROR);
+            return;
+        }
+        if (!g_becky_get_next_mail || !g_becky_get_source || !g_becky_free) {
+            operational_log("ERROR", "evaluation labeling skipped: Becky! mail APIs unavailable");
+            MessageBoxW(nullptr, L"Becky!のメール取得APIを利用できません。",
+                        L"Becky AntiSpam - 評価", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        std::size_t selected = 0, labeled = 0, failed = 0;
+        std::size_t predicted_ham = 0, predicted_review = 0, predicted_spam = 0;
+        std::size_t matched = 0, mismatched = 0;
+        int position = -1;
+        for (std::size_t guard = 0; guard < 10000; ++guard) {
+            std::array<char, 1024> mail_id{};
+            const int next = g_becky_get_next_mail(position, mail_id.data(),
+                                                   static_cast<int>(mail_id.size()), TRUE);
+            if (next == -1) break;
+            position = next;
+            if (mail_id[0] == '\0') { ++failed; continue; }
+            ++selected;
+
+            LPSTR source = g_becky_get_source(mail_id.data());
+            if (!source) { ++failed; continue; }
+            const void* terminator = std::memchr(source, '\0', kMaxMessageBytes + 1);
+            if (!terminator) {
+                g_becky_free(source);
+                ++failed;
+                continue;
+            }
+            std::string raw(source, static_cast<const char*>(terminator) - source);
+            g_becky_free(source);
+
+            beckyas::ParsedMail parsed;
+            beckyas::Result result;
+            std::string error;
+            if (!g_pipeline->analyze(raw, parsed, result, &error)) {
+                ++failed;
+                operational_log("WARN", std::string("evaluation analysis failed label=") + expected + ": " + error);
+                continue;
+            }
+
+            // Hash exactly the same raw source representation used by train().
+            // Upsert permits correcting a previously assigned evaluation label.
+            const auto message_hash = beckyas::sha256_hex(raw);
+            const auto& evaluation_model = g_pipeline->model();
+            if (!g_store->record_evaluation_result(
+                    message_hash, expected_spam, static_cast<int>(result.verdict),
+                    result.score, result.bayes_probability,
+                    evaluation_model.ham_samples(), evaluation_model.spam_samples(),
+                    result.bayes_correlation.probability,
+                    result.bayes_correlation.evidence_log_odds,
+                    result.bayes_correlation.features, &error)) {
+                ++failed;
+                operational_log("WARN", std::string("evaluation result save failed label=") + expected + ": " + error);
+                continue;
+            }
+            // Store only aggregate token statistics and rule identifiers; never persist token text.
+            const auto eval_tokens = beckyas::tokenize(beckyas::classifier_text(parsed.message));
+            beckyas::EvaluationDiagnostics diag;
+            diag.token_count = eval_tokens.size();
+            diag.known_token_count = evaluation_model.known_token_count(eval_tokens);
+            for (const auto& token : eval_tokens) {
+                const bool ascii = std::all_of(token.begin(), token.end(),
+                    [](unsigned char c) { return c < 0x80; });
+                if (ascii) ++diag.ascii_tokens; else ++diag.non_ascii_tokens;
+            }
+            diag.findings = result.findings;
+            std::string diag_error;
+            if (!g_store->record_evaluation_diagnostics(message_hash, diag, &diag_error))
+                operational_log("WARN", "evaluation diagnostics save failed: " + diag_error);
+            ++labeled;
+
+            const char* verdict = "Ham";
+            if (result.verdict == beckyas::Verdict::Spam) {
+                ++predicted_spam;
+                verdict = "Spam";
+            } else if (result.verdict == beckyas::Verdict::Review) {
+                ++predicted_review;
+                verdict = "Review";
+            } else {
+                ++predicted_ham;
+            }
+            const bool exact_match =
+                (!expected_spam && result.verdict == beckyas::Verdict::Ham) ||
+                (expected_spam && result.verdict == beckyas::Verdict::Spam);
+            if (exact_match) ++matched;
+            else ++mismatched;
+
+            const auto bayes_percent = static_cast<int>(
+                result.bayes_probability * 100.0 + 0.5);
+            const auto corr_percent = static_cast<int>(
+                result.bayes_correlation.probability * 100.0 + 0.5);
+            operational_log("INFO", std::string("evaluation result saved=paired label=") + expected +
+                " predicted=" + verdict +
+                " score=" + std::to_string(result.score) +
+                " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+                " bayes_corr_probability=" + std::to_string(corr_percent) + "%" +
+                " bayes_corr_evidence_log_odds=" +
+                    std::to_string(result.bayes_correlation.evidence_log_odds) +
+                " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+                " findings=" + std::to_string(result.findings.size()) +
+                " training=unchanged");
+        }
+
+        beckyas::BayesProbabilityMetrics probability_metrics;
+        std::string metrics_error;
+        if (g_store->get_bayes_probability_metrics(probability_metrics, &metrics_error)) {
+            if (probability_metrics.samples > 0) {
+                operational_log("INFO", std::string("bayes probability comparison samples=") +
+                    std::to_string(probability_metrics.samples) +
+                    " spam_samples=" + std::to_string(probability_metrics.spam_samples) +
+                    " ham_samples=" + std::to_string(probability_metrics.ham_samples) +
+                    " current_brier=" + std::to_string(probability_metrics.current_brier_score) +
+                    " correlation_brier=" + std::to_string(probability_metrics.correlation_brier_score) +
+                    " brier_delta=" + std::to_string(
+                        probability_metrics.correlation_brier_score -
+                        probability_metrics.current_brier_score) +
+                    " current_log_loss=" + std::to_string(probability_metrics.current_log_loss) +
+                    " correlation_log_loss=" + std::to_string(probability_metrics.correlation_log_loss) +
+                    " log_loss_delta=" + std::to_string(
+                        probability_metrics.correlation_log_loss -
+                        probability_metrics.current_log_loss));
+            } else {
+                operational_log("INFO", "bayes probability comparison pending: no paired shadow evaluations");
+            }
+        } else {
+            operational_log("WARN", "bayes probability comparison unavailable: " + metrics_error);
+        }
+
+        beckyas::EvaluationAnalysis analysis;
+        std::string analysis_error;
+        if (g_store->get_evaluation_analysis(analysis, &analysis_error)) {
+            operational_log("INFO", std::string("evaluation analysis samples=") +
+                std::to_string(analysis.labeled_samples) + " ham=" + std::to_string(analysis.ham_samples) +
+                " spam=" + std::to_string(analysis.spam_samples) +
+                " false_positive_spam=" + std::to_string(analysis.false_positive_spam) +
+                " false_positive_review=" + std::to_string(analysis.false_positive_review) +
+                " false_negative_ham=" + std::to_string(analysis.false_negative_ham) +
+                " spam_review=" + std::to_string(analysis.spam_review) +
+                " fp_avg_bayes=" + std::to_string(analysis.false_positive_avg_bayes) +
+                " fp_avg_shadow=" + std::to_string(analysis.false_positive_avg_shadow) +
+                " fp_shadow_paired_samples=" + std::to_string(analysis.false_positive_shadow_paired_samples) +
+                " fp_paired_avg_bayes=" + std::to_string(analysis.false_positive_paired_avg_bayes) +
+                " fp_paired_avg_shadow=" + std::to_string(analysis.false_positive_paired_avg_shadow) +
+                " fp_unknown_token_ratio=" + std::to_string(analysis.false_positive_avg_unknown_ratio) +
+                " fn_avg_bayes=" + std::to_string(analysis.false_negative_avg_bayes) +
+                " fn_avg_shadow=" + std::to_string(analysis.false_negative_avg_shadow) +
+                " fn_unknown_token_ratio=" + std::to_string(analysis.false_negative_avg_unknown_ratio) +
+                " fp_non_ascii_token_ratio=" + std::to_string(analysis.false_positive_avg_non_ascii_ratio) +
+                " fp_spam_prior=" + std::to_string(analysis.false_positive_avg_spam_prior) +
+                " fp_extreme_bayes_count=" + std::to_string(analysis.false_positive_extreme_bayes) +
+                " fp_shadow_reduced_count=" + std::to_string(analysis.false_positive_shadow_reduced));
+            for (const auto& rule : analysis.false_positive_rules) {
+                const double spam_rate = rule.ham_hits == 0 ? 0.0 :
+                    static_cast<double>(rule.false_positive_spam_hits) /
+                    static_cast<double>(rule.ham_hits);
+                operational_log("INFO", std::string("evaluation false-positive rule=") + rule.rule +
+                    " ham_hits=" + std::to_string(rule.ham_hits) +
+                    " spam_hits=" + std::to_string(rule.false_positive_spam_hits) +
+                    " review_hits=" + std::to_string(rule.false_positive_review_hits) +
+                    " spam_false_positive_rate=" + std::to_string(spam_rate));
+            }
+            std::string tokenizer_candidate = "no_false_positive_samples";
+            if (analysis.false_positive_spam > 0) {
+                if (analysis.false_positive_avg_unknown_ratio >= 0.50 &&
+                    analysis.false_positive_avg_non_ascii_ratio >= 0.50)
+                    tokenizer_candidate = "review_japanese_ngram_and_compound_coverage";
+                else if (analysis.false_positive_avg_unknown_ratio >= 0.50)
+                    tokenizer_candidate = "review_unknown_token_normalization_and_segmentation";
+                else if (analysis.false_positive_avg_unknown_ratio >= 0.25)
+                    tokenizer_candidate = "review_rare_token_and_vocabulary_retention";
+                else
+                    tokenizer_candidate = "no_strong_tokenizer_bias_detected";
+            }
+            operational_log("INFO", "evaluation tokenizer improvement candidate=" + tokenizer_candidate);
+        } else {
+            operational_log("WARN", "evaluation analysis unavailable: " + analysis_error);
+        }
+
+        operational_log("INFO", std::string("evaluation labeling completed label=") + expected +
+            " selected=" + std::to_string(selected) +
+            " labeled=" + std::to_string(labeled) +
+            " saved_results=" + std::to_string(labeled) +
+            " failed_results=" + std::to_string(failed) +
+            " predicted_ham=" + std::to_string(predicted_ham) +
+            " predicted_review=" + std::to_string(predicted_review) +
+            " predicted_spam=" + std::to_string(predicted_spam) +
+            " exact_match=" + std::to_string(matched) +
+            " mismatch_or_review=" + std::to_string(mismatched) +
+            " failed=" + std::to_string(failed) +
+            " training=unchanged");
+
+        const std::wstring expected_text = expected_spam ? L"迷惑メール" : L"正常メール";
+        const std::wstring summary =
+            expected_text + L"として評価ラベルを登録しました。\n\n" +
+            L"選択メール: " + std::to_wstring(selected) + L" 件\n" +
+            L"登録成功: " + std::to_wstring(labeled) + L" 件\n" +
+            L"登録失敗: " + std::to_wstring(failed) + L" 件\n\n" +
+            L"現在の判定結果（登録成功分）\n" +
+            L"正常 (Ham): " + std::to_wstring(predicted_ham) + L" 件\n" +
+            L"要確認 (Review): " + std::to_wstring(predicted_review) + L" 件\n" +
+            L"迷惑メール (Spam): " + std::to_wstring(predicted_spam) + L" 件\n\n" +
+            L"正解ラベルとの一致: " + std::to_wstring(matched) + L" 件\n" +
+            L"不一致または要確認: " + std::to_wstring(mismatched) + L" 件\n\n" +
+            L"※ 評価用ラベルのみを保存し、学習データは変更していません。";
+        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 評価",
+                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+    } catch (...) {
+        operational_log("ERROR", std::string("evaluation labeling callback failed label=") + expected);
+        MessageBoxW(nullptr, L"評価ラベルの登録中に予期しないエラーが発生しました。",
+                    L"Becky AntiSpam - 評価", MB_OK | MB_ICONERROR);
+    }
+}
+
+void CALLBACK menu_evaluate_ham(HWND, LPARAM) {
+    evaluate_selected_messages(false);
+}
+void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
+    evaluate_selected_messages(true);
+}
+
 } // namespace
 
 
@@ -336,8 +573,12 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
         "Train selected messages as Ham", type, menu_train_ham);
     const UINT spam_id = g_becky_register_command(
         "Train selected messages as Spam", type, menu_train_spam);
+    const UINT evaluate_ham_id = g_becky_register_command(
+        "Evaluate selected messages as Ham (without training)", type, menu_evaluate_ham);
+    const UINT evaluate_spam_id = g_becky_register_command(
+        "Evaluate selected messages as Spam (without training)", type, menu_evaluate_spam);
 
-    if (!ham_id && !spam_id) return 0;
+    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id) return 0;
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     if (ham_id) {
         const std::wstring label = std::wstring(L"正常メールとして学習 (") +
@@ -348,6 +589,14 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
         const std::wstring label = std::wstring(L"迷惑メールとして学習 (") +
             static_cast<wchar_t>(g_spam_key) + L")";
         AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(spam_id), label.c_str());
+    }
+    if (evaluate_ham_id) {
+        AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(evaluate_ham_id),
+                    L"学習しないで評価：正常メール");
+    }
+    if (evaluate_spam_id) {
+        AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(evaluate_spam_id),
+                    L"学習しないで評価：迷惑メール");
     }
     return 0;
 }
@@ -436,6 +685,12 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         test_log("INFO", std::string("classification verdict=") + verdict_name +
             " score=" + std::to_string(result.score) +
             " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+            " bayes_corr_probability=" + std::to_string(static_cast<int>(
+                result.bayes_correlation.probability * 100.0 + 0.5)) + "%" +
+            " bayes_corr_evidence_log_odds=" +
+                std::to_string(result.bayes_correlation.evidence_log_odds) +
+            " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+            " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
             " ham_samples=" + std::to_string(model.ham_samples()) +
             " spam_samples=" + std::to_string(model.spam_samples()) +
             " findings=" + std::to_string(result.findings.size()));
