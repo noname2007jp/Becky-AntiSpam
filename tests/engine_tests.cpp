@@ -292,6 +292,10 @@ int main() {
         "labeled_utc INTEGER); "
         "CREATE TABLE evaluation_labels (message_hash TEXT PRIMARY KEY, "
         "label INTEGER NOT NULL, labeled_utc INTEGER NOT NULL); "
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,score,"
+        "bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc) "
+        "VALUES('dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',"
+        "0,0,0,0.5,2,1,1,1); "
         "PRAGMA user_version=7;",
         nullptr, nullptr, nullptr) == SQLITE_OK);
     assert(sqlite3_close(legacy_db) == SQLITE_OK);
