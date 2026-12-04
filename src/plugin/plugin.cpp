@@ -450,6 +450,9 @@ void evaluate_selected_messages(bool expected_spam) {
                 " spam_review=" + std::to_string(analysis.spam_review) +
                 " fp_avg_bayes=" + std::to_string(analysis.false_positive_avg_bayes) +
                 " fp_avg_shadow=" + std::to_string(analysis.false_positive_avg_shadow) +
+                " fp_shadow_paired_samples=" + std::to_string(analysis.false_positive_shadow_paired_samples) +
+                " fp_paired_avg_bayes=" + std::to_string(analysis.false_positive_paired_avg_bayes) +
+                " fp_paired_avg_shadow=" + std::to_string(analysis.false_positive_paired_avg_shadow) +
                 " fp_unknown_token_ratio=" + std::to_string(analysis.false_positive_avg_unknown_ratio) +
                 " fn_avg_bayes=" + std::to_string(analysis.false_negative_avg_bayes) +
                 " fn_avg_shadow=" + std::to_string(analysis.false_negative_avg_shadow) +
