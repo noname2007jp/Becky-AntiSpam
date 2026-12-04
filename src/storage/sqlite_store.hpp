@@ -49,6 +49,14 @@ public:
                                   double bayes_probability,
                                   std::size_t ham_samples, std::size_t spam_samples,
                                   std::string* error = nullptr);
+    bool record_evaluation_result(const std::string& message_hash, bool actual_spam,
+                                  int predicted_verdict, int score,
+                                  double bayes_probability,
+                                  std::size_t ham_samples, std::size_t spam_samples,
+                                  double bayes_corr_probability,
+                                  double bayes_corr_evidence,
+                                  std::size_t bayes_corr_features,
+                                  std::string* error);
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
 

@@ -279,6 +279,23 @@ int main() {
     std::filesystem::remove(db_path + "-shm");
     std::filesystem::remove(backup_path);
 
+    // Simulate an existing schema-v7 database created before shadow metrics
+    // were added. Opening it must add the new columns without discarding rows.
+    sqlite3* legacy_db = nullptr;
+    assert(sqlite3_open(db_path.c_str(), &legacy_db) == SQLITE_OK);
+    assert(sqlite3_exec(legacy_db,
+        "CREATE TABLE evaluation_results ("
+        "message_hash TEXT PRIMARY KEY, actual_label INTEGER, "
+        "predicted_verdict INTEGER NOT NULL, score INTEGER NOT NULL, "
+        "bayes_probability REAL NOT NULL, ham_samples INTEGER NOT NULL DEFAULT 0, "
+        "spam_samples INTEGER NOT NULL DEFAULT 0, predicted_utc INTEGER NOT NULL, "
+        "labeled_utc INTEGER); "
+        "CREATE TABLE evaluation_labels (message_hash TEXT PRIMARY KEY, "
+        "label INTEGER NOT NULL, labeled_utc INTEGER NOT NULL); "
+        "PRAGMA user_version=7;",
+        nullptr, nullptr, nullptr) == SQLITE_OK);
+    assert(sqlite3_close(legacy_db) == SQLITE_OK);
+
     SqliteStore store(db_path);
     assert(store.open(&error));
     const std::string spam_hash(64, 'a');
@@ -314,9 +331,12 @@ int main() {
 
     // The evaluation snapshot and ground-truth label are persisted together.
     // Re-evaluating the same message updates its prediction and actual label.
-    assert(store.record_evaluation_result(spam_hash, true, 2, 72, 0.98, 2, 1, &error));
-    assert(store.record_evaluation_result(corrected_hash, true, 1, 35, 0.62, 2, 1, &error));
-    assert(store.record_evaluation_result(corrected_hash, false, 0, 12, 0.18, 2, 1, &error));
+    assert(store.record_evaluation_result(spam_hash, true, 2, 72, 0.98, 2, 1,
+        0.91, 1.25, 8, &error));
+    assert(store.record_evaluation_result(corrected_hash, true, 1, 35, 0.62, 2, 1,
+        0.58, 0.42, 5, &error));
+    assert(store.record_evaluation_result(corrected_hash, false, 0, 12, 0.18, 2, 1,
+        0.22, -0.31, 3, &error));
 
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
@@ -358,6 +378,16 @@ int main() {
     assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
     assert(sqlite3_column_int(evaluation_check, 0) == 0);
     assert(sqlite3_column_int(evaluation_check, 1) == 0);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT bayes_corr_probability,bayes_corr_evidence,bayes_corr_features "
+        "FROM evaluation_results WHERE message_hash=?1",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    sqlite3_bind_text(evaluation_check, 1, std::string(64, 'c').c_str(), -1, SQLITE_TRANSIENT);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    assert(std::abs(sqlite3_column_double(evaluation_check, 0) - 0.22) < 1e-12);
+    assert(std::abs(sqlite3_column_double(evaluation_check, 1) - (-0.31)) < 1e-12);
+    assert(sqlite3_column_int(evaluation_check, 2) == 3);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_close(evaluation_db) == SQLITE_OK);
 
