@@ -690,7 +690,13 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
         "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND e.bayes_probability>=0.95 THEN 1 ELSE 0 END),"
         "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
         "e.bayes_corr_probability IS NOT NULL AND "
-        "e.bayes_probability-e.bayes_corr_probability>=0.20 THEN 1 ELSE 0 END) "
+        "e.bayes_probability-e.bayes_corr_probability>=0.20 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN 1 ELSE 0 END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN e.bayes_probability END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL THEN e.bayes_corr_probability END) "
         "FROM evaluation_results e LEFT JOIN evaluation_diagnostics d ON d.message_hash=e.message_hash "
         "WHERE e.actual_label IS NOT NULL");
     if(!q.ok()||sqlite3_step(q.get())!=SQLITE_ROW){set_error(db_,error,"評価分析サマリーを読み込めません");return false;}
@@ -706,6 +712,9 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
     a.false_positive_avg_spam_prior=v(14);
     a.false_positive_extreme_bayes=n(15);
     a.false_positive_shadow_reduced=n(16);
+    a.false_positive_shadow_paired_samples=n(17);
+    a.false_positive_paired_avg_bayes=v(18);
+    a.false_positive_paired_avg_shadow=v(19);
     Statement rules(db_,
         "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
         "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
