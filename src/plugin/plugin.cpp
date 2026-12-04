@@ -30,7 +30,7 @@ constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
 constexpr std::uint64_t kDefaultLogLimit = 5u * 1024u * 1024u;
 constexpr std::uint64_t kTestLogLimit = 20u * 1024u * 1024u;
 // Distinguishes the paired-evaluation diagnostic build from older installed DLLs.
-constexpr char kBuildId[] = "paired-evaluation-r4-bayes-shadow";
+constexpr char kBuildId[] = "paired-evaluation-r5-auto-analysis";
 
 struct PluginInfo {
     char name[80];
@@ -458,11 +458,29 @@ void evaluate_selected_messages(bool expected_spam) {
                 " fp_spam_prior=" + std::to_string(analysis.false_positive_avg_spam_prior) +
                 " fp_extreme_bayes_count=" + std::to_string(analysis.false_positive_extreme_bayes) +
                 " fp_shadow_reduced_count=" + std::to_string(analysis.false_positive_shadow_reduced));
-            for (const auto& rule : analysis.false_positive_rules)
+            for (const auto& rule : analysis.false_positive_rules) {
+                const double spam_rate = rule.ham_hits == 0 ? 0.0 :
+                    static_cast<double>(rule.false_positive_spam_hits) /
+                    static_cast<double>(rule.ham_hits);
                 operational_log("INFO", std::string("evaluation false-positive rule=") + rule.rule +
                     " ham_hits=" + std::to_string(rule.ham_hits) +
                     " spam_hits=" + std::to_string(rule.false_positive_spam_hits) +
-                    " review_hits=" + std::to_string(rule.false_positive_review_hits));
+                    " review_hits=" + std::to_string(rule.false_positive_review_hits) +
+                    " spam_false_positive_rate=" + std::to_string(spam_rate));
+            }
+            std::string tokenizer_candidate = "no_false_positive_samples";
+            if (analysis.false_positive_spam > 0) {
+                if (analysis.false_positive_avg_unknown_ratio >= 0.50 &&
+                    analysis.false_positive_avg_non_ascii_ratio >= 0.50)
+                    tokenizer_candidate = "review_japanese_ngram_and_compound_coverage";
+                else if (analysis.false_positive_avg_unknown_ratio >= 0.50)
+                    tokenizer_candidate = "review_unknown_token_normalization_and_segmentation";
+                else if (analysis.false_positive_avg_unknown_ratio >= 0.25)
+                    tokenizer_candidate = "review_rare_token_and_vocabulary_retention";
+                else
+                    tokenizer_candidate = "no_strong_tokenizer_bias_detected";
+            }
+            operational_log("INFO", "evaluation tokenizer improvement candidate=" + tokenizer_candidate);
         } else {
             operational_log("WARN", "evaluation analysis unavailable: " + analysis_error);
         }
