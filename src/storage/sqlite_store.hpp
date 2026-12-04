@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 struct sqlite3;
 
@@ -18,6 +19,39 @@ struct StoreStats {
     std::size_t vocabulary_size = 0;
     std::size_t training_receipts = 0;
     std::uint64_t database_bytes = 0;
+};
+
+struct EvaluationDiagnostics {
+    std::size_t token_count = 0;
+    std::size_t known_token_count = 0;
+    std::size_t ascii_tokens = 0;
+    std::size_t non_ascii_tokens = 0;
+    std::vector<Finding> findings;
+};
+
+struct RuleImpact {
+    std::string rule;
+    std::size_t ham_hits = 0;
+    std::size_t false_positive_spam_hits = 0;
+    std::size_t false_positive_review_hits = 0;
+};
+
+struct EvaluationAnalysis {
+    std::size_t labeled_samples = 0;
+    std::size_t ham_samples = 0;
+    std::size_t spam_samples = 0;
+    std::size_t false_positive_spam = 0;
+    std::size_t false_positive_review = 0;
+    std::size_t false_negative_ham = 0;
+    std::size_t spam_review = 0;
+    double false_positive_avg_bayes = 0.0;
+    double false_positive_avg_shadow = 0.0;
+    double false_positive_avg_unknown_ratio = 0.0;
+    double false_negative_avg_bayes = 0.0;
+    double false_negative_avg_shadow = 0.0;
+    double false_negative_avg_unknown_ratio = 0.0;
+    double false_positive_avg_non_ascii_ratio = 0.0;
+    std::vector<RuleImpact> false_positive_rules;
 };
 
 struct BayesProbabilityMetrics {
@@ -67,6 +101,11 @@ public:
                                   double bayes_corr_evidence,
                                   std::size_t bayes_corr_features,
                                   std::string* error);
+    bool record_evaluation_diagnostics(const std::string& message_hash,
+                                       const EvaluationDiagnostics& diagnostics,
+                                       std::string* error = nullptr);
+    bool get_evaluation_analysis(EvaluationAnalysis& analysis,
+                                 std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
     // Compare current and shadow Bayes probabilities against persisted ground truth.
