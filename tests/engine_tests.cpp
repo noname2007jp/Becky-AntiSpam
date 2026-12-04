@@ -360,7 +360,7 @@ int main() {
 
     const std::string false_positive_hash(64, '9');
     assert(store.record_evaluation_result(false_positive_hash, false, 2, 85, 0.97, 2, 1,
-        0.94, 1.5, 4, &error));
+        0.70, 1.5, 4, &error));
     EvaluationDiagnostics false_positive_diagnostics;
     false_positive_diagnostics.token_count = 10;
     false_positive_diagnostics.known_token_count = 2;
