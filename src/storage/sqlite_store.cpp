@@ -446,6 +446,9 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
                                                 double bayes_probability,
                                                 std::size_t ham_samples,
                                                 std::size_t spam_samples,
+                                                double bayes_corr_probability,
+                                                double bayes_corr_evidence,
+                                                std::size_t bayes_corr_features,
                                                 std::string* error) {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
@@ -457,14 +460,18 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
     }
     if (predicted_verdict < 0 || predicted_verdict > 2 ||
         !std::isfinite(bayes_probability) ||
-        bayes_probability < 0.0 || bayes_probability > 1.0) {
+        bayes_probability < 0.0 || bayes_probability > 1.0 ||
+        !std::isfinite(bayes_corr_probability) ||
+        bayes_corr_probability < 0.0 || bayes_corr_probability > 1.0 ||
+        !std::isfinite(bayes_corr_evidence)) {
         if (error) *error = "評価結果の判定値またはBayes確率が不正です";
         return false;
     }
     if (!has_required_columns(db_, "evaluation_results",
             {"message_hash", "actual_label", "predicted_verdict", "score",
              "bayes_probability", "ham_samples", "spam_samples",
-             "predicted_utc", "labeled_utc"}, error)) {
+             "predicted_utc", "labeled_utc", "bayes_corr_probability",
+             "bayes_corr_evidence", "bayes_corr_features"}, error)) {
         return false;
     }
     if (!begin(db_, error)) return false;
@@ -491,8 +498,9 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
 
     Statement result(db_,
         "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
-        "score,bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc) "
-        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) "
+        "score,bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc,"
+        "bayes_corr_probability,bayes_corr_evidence,bayes_corr_features) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8,?9,?10,?11) "
         "ON CONFLICT(message_hash) DO UPDATE SET "
         "actual_label=excluded.actual_label,"
         "predicted_verdict=excluded.predicted_verdict,"
@@ -501,7 +509,10 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
         "ham_samples=excluded.ham_samples,"
         "spam_samples=excluded.spam_samples,"
         "predicted_utc=excluded.predicted_utc,"
-        "labeled_utc=excluded.labeled_utc");
+        "labeled_utc=excluded.labeled_utc,"
+        "bayes_corr_probability=excluded.bayes_corr_probability,"
+        "bayes_corr_evidence=excluded.bayes_corr_evidence,"
+        "bayes_corr_features=excluded.bayes_corr_features");
     if (!result.ok()) {
         set_error(db_, error, "評価結果SQLを準備できません");
         rollback(db_);
@@ -519,6 +530,11 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
         std::min<std::size_t>(spam_samples,
             static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
     sqlite3_bind_int64(result.get(), 8, timestamp);
+    sqlite3_bind_double(result.get(), 9, bayes_corr_probability);
+    sqlite3_bind_double(result.get(), 10, bayes_corr_evidence);
+    sqlite3_bind_int64(result.get(), 11, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(bayes_corr_features,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
     if (sqlite3_step(result.get()) != SQLITE_DONE) {
         set_error(db_, error, "評価結果を保存できません");
         rollback(db_);
