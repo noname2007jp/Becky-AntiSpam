@@ -103,21 +103,30 @@ bool has_required_columns(sqlite3* db, const char* table,
 
 bool ensure_column(sqlite3* db, const char* table, const char* column,
                    const char* definition, std::string* error) {
-    const std::string sql = std::string("PRAGMA table_info(") + table + ")";
-    Statement columns(db, sql.c_str());
-    if (!columns.ok()) {
-        set_error(db, error, "データベース構造を確認できません");
-        return false;
+    bool found = false;
+    {
+        const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+        Statement columns(db, sql.c_str());
+        if (!columns.ok()) {
+            set_error(db, error, "データベース構造を確認できません");
+            return false;
+        }
+        int rc = SQLITE_OK;
+        while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
+            const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
+            if (name && std::string(name) == column) {
+                found = true;
+                break;
+            }
+        }
+        if (!found && rc != SQLITE_DONE) {
+            set_error(db, error, "データベース構造を読み込めません");
+            return false;
+        }
     }
-    int rc = SQLITE_OK;
-    while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
-        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
-        if (name && std::string(name) == column) return true;
-    }
-    if (rc != SQLITE_DONE) {
-        set_error(db, error, "データベース構造を読み込めません");
-        return false;
-    }
+    if (found) return true;
+
+    // Finalize PRAGMA table_info before changing the schema.
     const std::string alter = std::string("ALTER TABLE ") + table +
         " ADD COLUMN " + column + " " + definition;
     return exec(db, alter.c_str(), error);
