@@ -78,6 +78,7 @@ public:
     std::size_t spam_samples() const noexcept { return spam_samples_; }
     std::size_t ham_samples() const noexcept { return ham_samples_; }
     std::size_t vocabulary_size() const noexcept { return words_.size(); }
+    std::size_t known_token_count(const std::vector<std::string>& tokens) const;
     std::size_t max_vocabulary() const noexcept { return max_vocabulary_; }
     struct TokenCount { std::string token; std::size_t spam_docs = 0; std::size_t ham_docs = 0; };
     void restore(std::size_t spam_samples, std::size_t ham_samples,
