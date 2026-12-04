@@ -48,6 +48,9 @@ public:
                                   int predicted_verdict, int score,
                                   double bayes_probability,
                                   std::size_t ham_samples, std::size_t spam_samples,
+                                  double bayes_corr_probability = 0.0,
+                                  double bayes_corr_evidence = 0.0,
+                                  std::size_t bayes_corr_features = 0,
                                   std::string* error = nullptr);
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
