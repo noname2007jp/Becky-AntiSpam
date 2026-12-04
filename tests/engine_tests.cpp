@@ -217,6 +217,44 @@ int main() {
     assert(imbalanced.spam_probability("knownspamtoken") >
            imbalanced.spam_probability("knownhamtoken"));
 
+    // Correlation-adjusted shadow scoring must dampen overconfident evidence
+    // from overlapping/related features while leaving the active Bayes result
+    // and verdict untouched.
+    BayesianModel correlated;
+    for (int i = 0; i < 45; ++i)
+        correlated.train("spamfeaturea spamfeatureb spamfeaturec", true);
+    for (int i = 0; i < 799; ++i)
+        correlated.train("hamfeature", false);
+    const std::string correlated_spam_text =
+        "spamfeaturea spamfeatureb spamfeaturec";
+    const double raw_correlated_probability =
+        correlated.spam_probability(correlated_spam_text);
+    const auto correlation_shadow =
+        correlated.compare_correlation_adjusted(correlated_spam_text);
+    assert(raw_correlated_probability > 0.99);
+    assert(correlation_shadow.features == 3);
+    assert(correlation_shadow.vocabulary_features == correlated.vocabulary_size());
+    assert(correlation_shadow.adjustment_scale > 0.0);
+    assert(correlation_shadow.probability > correlated.spam_probability(""));
+    assert(correlation_shadow.probability < 0.60);
+
+    const auto unknown_shadow =
+        correlated.compare_correlation_adjusted("unknownalpha unknownbeta");
+    assert(unknown_shadow.features == 0);
+    assert(std::abs(unknown_shadow.probability -
+        correlated.spam_probability("")) < 1e-12);
+
+    Message correlated_message;
+    correlated_message.subject = correlated_spam_text;
+    const auto correlated_result = Filter().classify(correlated_message, &correlated);
+    assert(std::abs(correlated_result.bayes_probability -
+        raw_correlated_probability) < 1e-12);
+    assert(std::abs(correlated_result.bayes_correlation.probability -
+        correlation_shadow.probability) < 1e-12);
+    assert(correlated_result.score == static_cast<int>(
+        std::lround(raw_correlated_probability * 40.0)));
+    assert(correlated_result.verdict == Verdict::Review);
+
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
     bounded.train("delta epsilon zeta", false);
