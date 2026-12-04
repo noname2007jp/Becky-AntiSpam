@@ -20,6 +20,16 @@ struct StoreStats {
     std::uint64_t database_bytes = 0;
 };
 
+struct BayesProbabilityMetrics {
+    std::size_t samples = 0;
+    std::size_t spam_samples = 0;
+    std::size_t ham_samples = 0;
+    double current_brier_score = 0.0;
+    double correlation_brier_score = 0.0;
+    double current_log_loss = 0.0;
+    double correlation_log_loss = 0.0;
+};
+
 class SqliteStore {
 public:
     explicit SqliteStore(std::string database_path, std::size_t max_vocabulary = 50000);
@@ -59,6 +69,10 @@ public:
                                   std::string* error);
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
+    // Compare current and shadow Bayes probabilities against persisted ground truth.
+    // Rows without a shadow probability (older evaluations) are excluded.
+    bool get_bayes_probability_metrics(BayesProbabilityMetrics& metrics,
+                                       std::string* error = nullptr) const;
 
     // Removes rare/excess vocabulary and receipts older than receipt_retention_days.
     bool compact(std::size_t max_vocabulary,
