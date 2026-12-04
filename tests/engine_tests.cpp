@@ -338,6 +338,22 @@ int main() {
     assert(store.record_evaluation_result(corrected_hash, false, 0, 12, 0.18, 2, 1,
         0.22, -0.31, 3, &error));
 
+    // The same labeled messages are scored by both probability estimators.
+    // Lower Brier/log-loss values indicate better probabilistic predictions.
+    BayesProbabilityMetrics probability_metrics;
+    assert(store.get_bayes_probability_metrics(probability_metrics, &error));
+    assert(probability_metrics.samples == 2);
+    assert(probability_metrics.spam_samples == 1);
+    assert(probability_metrics.ham_samples == 1);
+    const double expected_current_brier = (0.02 * 0.02 + 0.18 * 0.18) / 2.0;
+    const double expected_corr_brier = (0.09 * 0.09 + 0.22 * 0.22) / 2.0;
+    assert(std::abs(probability_metrics.current_brier_score - expected_current_brier) < 1e-12);
+    assert(std::abs(probability_metrics.correlation_brier_score - expected_corr_brier) < 1e-12);
+    const double expected_current_log_loss = (-std::log(0.98) - std::log(0.82)) / 2.0;
+    const double expected_corr_log_loss = (-std::log(0.91) - std::log(0.78)) / 2.0;
+    assert(std::abs(probability_metrics.current_log_loss - expected_current_log_loss) < 1e-12);
+    assert(std::abs(probability_metrics.correlation_log_loss - expected_corr_log_loss) < 1e-12);
+
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
     assert(after_labels.spam_samples == stats.spam_samples);
