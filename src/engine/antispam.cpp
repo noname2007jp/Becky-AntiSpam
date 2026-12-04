@@ -210,6 +210,49 @@ double BayesianModel::spam_probability(const std::string& text) const {
     return 1.0 / (1.0 + std::exp(delta));
 }
 
+BayesCorrelationDiagnostics BayesianModel::compare_correlation_adjusted(
+    const std::string& text) const {
+    BayesCorrelationDiagnostics result;
+    result.vocabulary_features = words_.size();
+    if (spam_samples_ + ham_samples_ == 0) return result;
+
+    const double prior = (static_cast<double>(spam_samples_) + 1.0) /
+        (static_cast<double>(spam_samples_ + ham_samples_) + 2.0);
+    const double prior_log_odds = std::log(prior / (1.0 - prior));
+    const double total_samples = static_cast<double>(spam_samples_ + ham_samples_);
+    constexpr double smoothing_strength = 5.0;
+    double evidence_sum = 0.0;
+    std::unordered_set<std::string> present;
+    for (const auto& token : tokenize(text)) present.insert(token);
+
+    // Japanese character bigrams overlap and are strongly correlated. Smooth
+    // class rates toward the corpus-wide rate, then average the evidence so
+    // one long message cannot multiply dozens of dependent bigrams as if they
+    // were independent observations.
+    for (const auto& token : present) {
+        const auto it = words_.find(token);
+        if (it == words_.end()) continue;
+        const double spam_docs = static_cast<double>(it->second.spam);
+        const double ham_docs = static_cast<double>(it->second.ham);
+        const double corpus_rate = (spam_docs + ham_docs + 1.0) /
+            (total_samples + 2.0);
+        const double p_spam = (spam_docs + smoothing_strength * corpus_rate) /
+            (static_cast<double>(spam_samples_) + smoothing_strength);
+        const double p_ham = (ham_docs + smoothing_strength * corpus_rate) /
+            (static_cast<double>(ham_samples_) + smoothing_strength);
+        evidence_sum += std::log(p_spam) - std::log(p_ham);
+        ++result.features;
+    }
+
+    result.adjustment_scale = result.features == 0
+        ? 0.0 : 1.0 / (static_cast<double>(result.features) + smoothing_strength);
+    result.evidence_log_odds = evidence_sum * result.adjustment_scale;
+    result.log_odds = prior_log_odds + result.evidence_log_odds;
+    const double delta = std::clamp(-result.log_odds, -40.0, 40.0);
+    result.probability = 1.0 / (1.0 + std::exp(delta));
+    return result;
+}
+
 Filter::Filter(Settings settings) : settings_(settings) {}
 
 Result Filter::classify(const Message& m, const BayesianModel* model) const {
@@ -360,6 +403,7 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
 
     if (model) {
         r.bayes_probability = model->spam_probability(text);
+        r.bayes_correlation = model->compare_correlation_adjusted(text);
         if (model->spam_samples() >= 5 && model->ham_samples() >= 5) {
             const int bayes_score = static_cast<int>(std::lround(r.bayes_probability * 40.0));
             if (bayes_score > 0) add(r, "bayes.probability", bayes_score, "学習モデルによる迷惑メール確率");
