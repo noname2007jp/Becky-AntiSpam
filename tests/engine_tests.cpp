@@ -374,6 +374,8 @@ int main() {
     assert(store.get_evaluation_analysis(evaluation_analysis, &error));
     assert(evaluation_analysis.false_positive_spam == 1);
     assert(evaluation_analysis.false_positive_avg_bayes > 0.96);
+    assert(evaluation_analysis.false_positive_extreme_bayes == 1);
+    assert(evaluation_analysis.false_positive_shadow_reduced == 1);
     assert(std::abs(evaluation_analysis.false_positive_avg_unknown_ratio - 0.8) < 1e-12);
     assert(!evaluation_analysis.false_positive_rules.empty());
     assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
