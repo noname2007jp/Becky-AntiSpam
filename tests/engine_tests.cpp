@@ -376,6 +376,10 @@ int main() {
     assert(evaluation_analysis.false_positive_avg_bayes > 0.96);
     assert(evaluation_analysis.false_positive_extreme_bayes == 1);
     assert(evaluation_analysis.false_positive_shadow_reduced == 1);
+    // Paired averages must use only false-positive rows with a shadow value.
+    assert(evaluation_analysis.false_positive_shadow_paired_samples == 1);
+    assert(std::abs(evaluation_analysis.false_positive_paired_avg_bayes - 0.97) < 1e-12);
+    assert(std::abs(evaluation_analysis.false_positive_paired_avg_shadow - 0.70) < 1e-12);
     assert(std::abs(evaluation_analysis.false_positive_avg_unknown_ratio - 0.8) < 1e-12);
     assert(!evaluation_analysis.false_positive_rules.empty());
     assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
