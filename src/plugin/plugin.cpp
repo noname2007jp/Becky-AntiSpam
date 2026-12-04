@@ -30,7 +30,7 @@ constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
 constexpr std::uint64_t kDefaultLogLimit = 5u * 1024u * 1024u;
 constexpr std::uint64_t kTestLogLimit = 20u * 1024u * 1024u;
 // Distinguishes the paired-evaluation diagnostic build from older installed DLLs.
-constexpr char kBuildId[] = "paired-evaluation-r3-unknown-neutral";
+constexpr char kBuildId[] = "paired-evaluation-r4-bayes-shadow";
 
 struct PluginInfo {
     char name[80];
@@ -383,10 +383,16 @@ void evaluate_selected_messages(bool expected_spam) {
 
             const auto bayes_percent = static_cast<int>(
                 result.bayes_probability * 100.0 + 0.5);
+            const auto corr_percent = static_cast<int>(
+                result.bayes_correlation.probability * 100.0 + 0.5);
             operational_log("INFO", std::string("evaluation result saved=paired label=") + expected +
                 " predicted=" + verdict +
                 " score=" + std::to_string(result.score) +
                 " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+                " bayes_corr_probability=" + std::to_string(corr_percent) + "%" +
+                " bayes_corr_evidence_log_odds=" +
+                    std::to_string(result.bayes_correlation.evidence_log_odds) +
+                " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
                 " findings=" + std::to_string(result.findings.size()) +
                 " training=unchanged");
         }
@@ -588,6 +594,12 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         test_log("INFO", std::string("classification verdict=") + verdict_name +
             " score=" + std::to_string(result.score) +
             " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+            " bayes_corr_probability=" + std::to_string(static_cast<int>(
+                result.bayes_correlation.probability * 100.0 + 0.5)) + "%" +
+            " bayes_corr_evidence_log_odds=" +
+                std::to_string(result.bayes_correlation.evidence_log_odds) +
+            " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+            " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
             " ham_samples=" + std::to_string(model.ham_samples()) +
             " spam_samples=" + std::to_string(model.spam_samples()) +
             " findings=" + std::to_string(result.findings.size()));
