@@ -454,7 +454,10 @@ void evaluate_selected_messages(bool expected_spam) {
                 " fn_avg_bayes=" + std::to_string(analysis.false_negative_avg_bayes) +
                 " fn_avg_shadow=" + std::to_string(analysis.false_negative_avg_shadow) +
                 " fn_unknown_token_ratio=" + std::to_string(analysis.false_negative_avg_unknown_ratio) +
-                " fp_non_ascii_token_ratio=" + std::to_string(analysis.false_positive_avg_non_ascii_ratio));
+                " fp_non_ascii_token_ratio=" + std::to_string(analysis.false_positive_avg_non_ascii_ratio) +
+                " fp_spam_prior=" + std::to_string(analysis.false_positive_avg_spam_prior) +
+                " fp_extreme_bayes_count=" + std::to_string(analysis.false_positive_extreme_bayes) +
+                " fp_shadow_reduced_count=" + std::to_string(analysis.false_positive_shadow_reduced));
             for (const auto& rule : analysis.false_positive_rules)
                 operational_log("INFO", std::string("evaluation false-positive rule=") + rule.rule +
                     " ham_hits=" + std::to_string(rule.ham_hits) +
