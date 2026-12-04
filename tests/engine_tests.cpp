@@ -279,6 +279,20 @@ int main() {
     std::filesystem::remove(db_path + "-shm");
     std::filesystem::remove(backup_path);
 
+    // Simulate an existing schema-v7 database created before shadow metrics
+    // were added. Opening it must add the new columns without discarding rows.
+    sqlite3* legacy_db = nullptr;
+    assert(sqlite3_open(db_path.c_str(), &legacy_db) == SQLITE_OK);
+    assert(sqlite3_exec(legacy_db,
+        "CREATE TABLE evaluation_results ("
+        "message_hash TEXT PRIMARY KEY, actual_label INTEGER, "
+        "predicted_verdict INTEGER NOT NULL, score INTEGER NOT NULL, "
+        "bayes_probability REAL NOT NULL, ham_samples INTEGER NOT NULL DEFAULT 0, "
+        "spam_samples INTEGER NOT NULL DEFAULT 0, predicted_utc INTEGER NOT NULL, "
+        "labeled_utc INTEGER); PRAGMA user_version=7;",
+        nullptr, nullptr, nullptr) == SQLITE_OK);
+    assert(sqlite3_close(legacy_db) == SQLITE_OK);
+
     SqliteStore store(db_path);
     assert(store.open(&error));
     const std::string spam_hash(64, 'a');
