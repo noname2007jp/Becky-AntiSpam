@@ -365,6 +365,20 @@ void evaluate_selected_messages(bool expected_spam) {
                 operational_log("WARN", std::string("evaluation result save failed label=") + expected + ": " + error);
                 continue;
             }
+            // Store only aggregate token statistics and rule identifiers; never persist token text.
+            const auto eval_tokens = beckyas::tokenize(beckyas::classifier_text(parsed.message));
+            beckyas::EvaluationDiagnostics diag;
+            diag.token_count = eval_tokens.size();
+            diag.known_token_count = evaluation_model.known_token_count(eval_tokens);
+            for (const auto& token : eval_tokens) {
+                const bool ascii = std::all_of(token.begin(), token.end(),
+                    [](unsigned char c) { return c < 0x80; });
+                if (ascii) ++diag.ascii_tokens; else ++diag.non_ascii_tokens;
+            }
+            diag.findings = result.findings;
+            std::string diag_error;
+            if (!g_store->record_evaluation_diagnostics(message_hash, diag, &diag_error))
+                operational_log("WARN", "evaluation diagnostics save failed: " + diag_error);
             ++labeled;
 
             const char* verdict = "Ham";
@@ -422,6 +436,32 @@ void evaluate_selected_messages(bool expected_spam) {
             }
         } else {
             operational_log("WARN", "bayes probability comparison unavailable: " + metrics_error);
+        }
+
+        beckyas::EvaluationAnalysis analysis;
+        std::string analysis_error;
+        if (g_store->get_evaluation_analysis(analysis, &analysis_error)) {
+            operational_log("INFO", std::string("evaluation analysis samples=") +
+                std::to_string(analysis.labeled_samples) + " ham=" + std::to_string(analysis.ham_samples) +
+                " spam=" + std::to_string(analysis.spam_samples) +
+                " false_positive_spam=" + std::to_string(analysis.false_positive_spam) +
+                " false_positive_review=" + std::to_string(analysis.false_positive_review) +
+                " false_negative_ham=" + std::to_string(analysis.false_negative_ham) +
+                " spam_review=" + std::to_string(analysis.spam_review) +
+                " fp_avg_bayes=" + std::to_string(analysis.false_positive_avg_bayes) +
+                " fp_avg_shadow=" + std::to_string(analysis.false_positive_avg_shadow) +
+                " fp_unknown_token_ratio=" + std::to_string(analysis.false_positive_avg_unknown_ratio) +
+                " fn_avg_bayes=" + std::to_string(analysis.false_negative_avg_bayes) +
+                " fn_avg_shadow=" + std::to_string(analysis.false_negative_avg_shadow) +
+                " fn_unknown_token_ratio=" + std::to_string(analysis.false_negative_avg_unknown_ratio) +
+                " fp_non_ascii_token_ratio=" + std::to_string(analysis.false_positive_avg_non_ascii_ratio));
+            for (const auto& rule : analysis.false_positive_rules)
+                operational_log("INFO", std::string("evaluation false-positive rule=") + rule.rule +
+                    " ham_hits=" + std::to_string(rule.ham_hits) +
+                    " spam_hits=" + std::to_string(rule.false_positive_spam_hits) +
+                    " review_hits=" + std::to_string(rule.false_positive_review_hits));
+        } else {
+            operational_log("WARN", "evaluation analysis unavailable: " + analysis_error);
         }
 
         operational_log("INFO", std::string("evaluation labeling completed label=") + expected +
