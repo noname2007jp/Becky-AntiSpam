@@ -358,6 +358,27 @@ int main() {
     assert(std::abs(probability_metrics.current_log_loss - expected_current_log_loss) < 1e-12);
     assert(std::abs(probability_metrics.correlation_log_loss - expected_corr_log_loss) < 1e-12);
 
+    const std::string false_positive_hash(64, '9');
+    assert(store.record_evaluation_result(false_positive_hash, false, 2, 85, 0.97, 2, 1,
+        0.94, 1.5, 4, &error));
+    EvaluationDiagnostics false_positive_diagnostics;
+    false_positive_diagnostics.token_count = 10;
+    false_positive_diagnostics.known_token_count = 2;
+    false_positive_diagnostics.ascii_tokens = 6;
+    false_positive_diagnostics.non_ascii_tokens = 4;
+    false_positive_diagnostics.findings.push_back(
+        {"brand.domain_mismatch", 30, "diagnostic fixture"});
+    assert(store.record_evaluation_diagnostics(false_positive_hash,
+        false_positive_diagnostics, &error));
+    EvaluationAnalysis evaluation_analysis;
+    assert(store.get_evaluation_analysis(evaluation_analysis, &error));
+    assert(evaluation_analysis.false_positive_spam == 1);
+    assert(evaluation_analysis.false_positive_avg_bayes > 0.96);
+    assert(std::abs(evaluation_analysis.false_positive_avg_unknown_ratio - 0.8) < 1e-12);
+    assert(!evaluation_analysis.false_positive_rules.empty());
+    assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
+    assert(evaluation_analysis.false_positive_rules[0].false_positive_spam_hits == 1);
+
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
     assert(after_labels.spam_samples == stats.spam_samples);
