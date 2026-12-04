@@ -289,7 +289,10 @@ int main() {
         "predicted_verdict INTEGER NOT NULL, score INTEGER NOT NULL, "
         "bayes_probability REAL NOT NULL, ham_samples INTEGER NOT NULL DEFAULT 0, "
         "spam_samples INTEGER NOT NULL DEFAULT 0, predicted_utc INTEGER NOT NULL, "
-        "labeled_utc INTEGER); PRAGMA user_version=7;",
+        "labeled_utc INTEGER); "
+        "CREATE TABLE evaluation_labels (message_hash TEXT PRIMARY KEY, "
+        "label INTEGER NOT NULL, labeled_utc INTEGER NOT NULL); "
+        "PRAGMA user_version=7;",
         nullptr, nullptr, nullptr) == SQLITE_OK);
     assert(sqlite3_close(legacy_db) == SQLITE_OK);
 
