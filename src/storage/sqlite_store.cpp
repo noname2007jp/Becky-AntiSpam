@@ -684,7 +684,13 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
         "AVG(CASE WHEN e.actual_label=1 AND e.predicted_verdict=0 THEN "
         "CAST(d.token_count-d.known_token_count AS REAL)/NULLIF(d.token_count,0) END),"
         "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
-        "CAST(d.non_ascii_tokens AS REAL)/NULLIF(d.token_count,0) END) "
+        "CAST(d.non_ascii_tokens AS REAL)/NULLIF(d.token_count,0) END),"
+        "AVG(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 THEN "
+        "CAST(e.spam_samples AS REAL)/NULLIF(e.ham_samples+e.spam_samples,0) END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND e.bayes_probability>=0.95 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.actual_label=0 AND e.predicted_verdict=2 AND "
+        "e.bayes_corr_probability IS NOT NULL AND "
+        "e.bayes_probability-e.bayes_corr_probability>=0.20 THEN 1 ELSE 0 END) "
         "FROM evaluation_results e LEFT JOIN evaluation_diagnostics d ON d.message_hash=e.message_hash "
         "WHERE e.actual_label IS NOT NULL");
     if(!q.ok()||sqlite3_step(q.get())!=SQLITE_ROW){set_error(db_,error,"評価分析サマリーを読み込めません");return false;}
@@ -697,6 +703,9 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
     a.false_positive_avg_unknown_ratio=v(9);a.false_negative_avg_bayes=v(10);
     a.false_negative_avg_shadow=v(11);a.false_negative_avg_unknown_ratio=v(12);
     a.false_positive_avg_non_ascii_ratio=v(13);
+    a.false_positive_avg_spam_prior=v(14);
+    a.false_positive_extreme_bayes=n(15);
+    a.false_positive_shadow_reduced=n(16);
     Statement rules(db_,
         "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
         "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
