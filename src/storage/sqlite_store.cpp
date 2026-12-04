@@ -248,9 +248,9 @@ bool SqliteStore::open(std::string* error) {
     // Older evaluation databases may predate shadow-Bayes columns. Add only
     // the missing diagnostic columns; preserve all existing evaluation rows.
     if (!ensure_column(db_, "evaluation_results", "bayes_corr_probability",
-                       "REAL DEFAULT 0", error) ||
+                       "REAL", error) ||
         !ensure_column(db_, "evaluation_results", "bayes_corr_evidence",
-                       "REAL DEFAULT 0", error) ||
+                       "REAL", error) ||
         !ensure_column(db_, "evaluation_results", "bayes_corr_features",
                        "INTEGER NOT NULL DEFAULT 0", error)) {
         close();
@@ -681,6 +681,72 @@ bool SqliteStore::get_stats(StoreStats& stats, std::string* error) const {
     if (size_error) {
         if (error) *error = size_error.message();
         return false;
+    }
+    return true;
+}
+
+bool SqliteStore::get_bayes_probability_metrics(
+    BayesProbabilityMetrics& metrics, std::string* error) const {
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+
+    metrics = {};
+    Statement rows(db_,
+        "SELECT actual_label,bayes_probability,bayes_corr_probability "
+        "FROM evaluation_results "
+        "WHERE actual_label IS NOT NULL AND bayes_corr_probability IS NOT NULL");
+    if (!rows.ok()) {
+        set_error(db_, error, "Bayes比較評価SQLを準備できません");
+        return false;
+    }
+
+    constexpr double epsilon = 1e-6;
+    double current_brier = 0.0;
+    double correlation_brier = 0.0;
+    double current_log_loss = 0.0;
+    double correlation_log_loss = 0.0;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+        const int actual = sqlite3_column_int(rows.get(), 0);
+        const double current = sqlite3_column_double(rows.get(), 1);
+        const double correlation = sqlite3_column_double(rows.get(), 2);
+        if ((actual != 0 && actual != 1) ||
+            !std::isfinite(current) || current < 0.0 || current > 1.0 ||
+            !std::isfinite(correlation) || correlation < 0.0 || correlation > 1.0) {
+            if (error) *error = "評価DBに不正なBayes確率または正解ラベルがあります";
+            return false;
+        }
+
+        const double target = actual == 1 ? 1.0 : 0.0;
+        const double current_delta = current - target;
+        const double correlation_delta = correlation - target;
+        current_brier += current_delta * current_delta;
+        correlation_brier += correlation_delta * correlation_delta;
+
+        const double current_clamped = std::clamp(current, epsilon, 1.0 - epsilon);
+        const double correlation_clamped = std::clamp(correlation, epsilon, 1.0 - epsilon);
+        current_log_loss -= target * std::log(current_clamped) +
+            (1.0 - target) * std::log(1.0 - current_clamped);
+        correlation_log_loss -= target * std::log(correlation_clamped) +
+            (1.0 - target) * std::log(1.0 - correlation_clamped);
+
+        ++metrics.samples;
+        if (actual == 1) ++metrics.spam_samples;
+        else ++metrics.ham_samples;
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "Bayes比較評価データを読み込めません");
+        return false;
+    }
+
+    if (metrics.samples != 0) {
+        const double divisor = static_cast<double>(metrics.samples);
+        metrics.current_brier_score = current_brier / divisor;
+        metrics.correlation_brier_score = correlation_brier / divisor;
+        metrics.current_log_loss = current_log_loss / divisor;
+        metrics.correlation_log_loss = correlation_log_loss / divisor;
     }
     return true;
 }
