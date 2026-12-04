@@ -399,6 +399,31 @@ void evaluate_selected_messages(bool expected_spam) {
                 " training=unchanged");
         }
 
+        beckyas::BayesProbabilityMetrics probability_metrics;
+        std::string metrics_error;
+        if (g_store->get_bayes_probability_metrics(probability_metrics, &metrics_error)) {
+            if (probability_metrics.samples > 0) {
+                operational_log("INFO", std::string("bayes probability comparison samples=") +
+                    std::to_string(probability_metrics.samples) +
+                    " spam_samples=" + std::to_string(probability_metrics.spam_samples) +
+                    " ham_samples=" + std::to_string(probability_metrics.ham_samples) +
+                    " current_brier=" + std::to_string(probability_metrics.current_brier_score) +
+                    " correlation_brier=" + std::to_string(probability_metrics.correlation_brier_score) +
+                    " brier_delta=" + std::to_string(
+                        probability_metrics.correlation_brier_score -
+                        probability_metrics.current_brier_score) +
+                    " current_log_loss=" + std::to_string(probability_metrics.current_log_loss) +
+                    " correlation_log_loss=" + std::to_string(probability_metrics.correlation_log_loss) +
+                    " log_loss_delta=" + std::to_string(
+                        probability_metrics.correlation_log_loss -
+                        probability_metrics.current_log_loss));
+            } else {
+                operational_log("INFO", "bayes probability comparison pending: no paired shadow evaluations");
+            }
+        } else {
+            operational_log("WARN", "bayes probability comparison unavailable: " + metrics_error);
+        }
+
         operational_log("INFO", std::string("evaluation labeling completed label=") + expected +
             " selected=" + std::to_string(selected) +
             " labeled=" + std::to_string(labeled) +
