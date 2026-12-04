@@ -358,7 +358,9 @@ void evaluate_selected_messages(bool expected_spam) {
                     message_hash, expected_spam, static_cast<int>(result.verdict),
                     result.score, result.bayes_probability,
                     evaluation_model.ham_samples(), evaluation_model.spam_samples(),
-                    &error)) {
+                    result.bayes_correlation.probability,
+                    result.bayes_correlation.evidence_log_odds,
+                    result.bayes_correlation.features, &error)) {
                 ++failed;
                 operational_log("WARN", std::string("evaluation result save failed label=") + expected + ": " + error);
                 continue;
