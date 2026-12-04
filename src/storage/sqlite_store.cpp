@@ -650,7 +650,8 @@ bool SqliteStore::record_evaluation_diagnostics(
     if(!del.ok()){set_error(db_,error,"既存ルール診断を削除できません");rollback(db_);return false;}
     sqlite3_bind_text(del.get(),1,hash.c_str(),-1,SQLITE_TRANSIENT);
     if(sqlite3_step(del.get())!=SQLITE_DONE){set_error(db_,error,"既存ルール診断を更新できません");rollback(db_);return false;}
-    Statement ins(db_,"INSERT INTO evaluation_rule_findings(message_hash,rule_id,score) VALUES(?1,?2,?3)");
+    Statement ins(db_,"INSERT INTO evaluation_rule_findings(message_hash,rule_id,score) VALUES(?1,?2,?3) "
+        "ON CONFLICT(message_hash,rule_id) DO UPDATE SET score=excluded.score");
     if(!ins.ok()){set_error(db_,error,"ルール診断SQLを準備できません");rollback(db_);return false;}
     for(const auto& item:diagnostics.findings){
         if(item.rule.empty()||item.rule.size()>128) continue;
