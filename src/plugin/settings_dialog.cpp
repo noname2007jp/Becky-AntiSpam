@@ -145,11 +145,11 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     switch(msg) {
     case WM_NCCREATE:
         InterlockedExchange(&g_create_stage, 1);
-        OutputDebugStringA("BeckyAntiSpam: settings WM_NCCREATE entered.\\n");
+        OutputDebugStringA("BeckyAntiSpam: settings WM_NCCREATE entered.\n");
         return DefWindowProcW(hwnd, msg, wp, 0);
     case WM_CREATE:
         InterlockedExchange(&g_create_stage, 2);
-        OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\\n");
+        OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\n");
         control(hwnd,L"STATIC",L"Becky AntiSpam の動作設定",0,18,10,450,22);
         control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,452,100);
         g_log=control(hwnd,L"BUTTON",L"通常ログを出力する（operation.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,58,420,22,kLogId);
@@ -188,7 +188,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
         control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,635,78,26,kCloseId);
         load();
         InterlockedExchange(&g_create_stage, 3);
-        OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\\n");
+        OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\n");
         return 0;
     case WM_COMMAND:
         if(LOWORD(wp)==kFolderId){ShellExecuteW(hwnd,L"open",g_dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
@@ -211,7 +211,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
 void CALLBACK show_settings(HWND owner, LPARAM) {
     if(g_window&&IsWindow(g_window)){ShowWindow(g_window,SW_SHOWNORMAL);SetForegroundWindow(g_window);return;}
     if(!g_plugin_instance){
-        OutputDebugStringA("BeckyAntiSpam: plugin module instance is unavailable.\\n");
+        OutputDebugStringA("BeckyAntiSpam: plugin module instance is unavailable.\n");
         MessageBoxW(owner,L"プラグインの初期化情報を取得できません。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
         return;
     }
@@ -221,14 +221,14 @@ void CALLBACK show_settings(HWND owner, LPARAM) {
         wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);wc.lpszClassName=cls;
         if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){
             const DWORD error=GetLastError();
-            OutputDebugStringA((std::string("BeckyAntiSpam: RegisterClassExW failed error=")+std::to_string(error)+"\\n").c_str());
+            OutputDebugStringA((std::string("BeckyAntiSpam: RegisterClassExW failed error=")+std::to_string(error)+"\n").c_str());
             MessageBoxW(owner,L"設定画面のクラスを登録できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
             return;
         }
         registered=true;
     }
     InterlockedExchange(&g_create_stage, 0);
-    OutputDebugStringA(IsWindow(owner) ? "BeckyAntiSpam: settings owner HWND is valid.\\n" : "BeckyAntiSpam: settings owner HWND is null or invalid.\\n");
+    OutputDebugStringA(IsWindow(owner) ? "BeckyAntiSpam: settings owner HWND is valid.\n" : "BeckyAntiSpam: settings owner HWND is null or invalid.\n");
     g_window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Becky AntiSpam - 設定",
         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,710,owner,nullptr,g_plugin_instance,nullptr);
     if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
@@ -240,11 +240,11 @@ void CALLBACK show_settings(HWND owner, LPARAM) {
         FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
             nullptr, error, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
             system_message, static_cast<DWORD>(std::size(system_message)), nullptr);
-        swprintf_s(message, L"設定画面を作成できませんでした。\\n\\nCreateWindowExW error: %lu\\nCreation stage: %ld\\nOwner HWND valid: %s\\n%s",
+        swprintf_s(message, L"設定画面を作成できませんでした。\n\nCreateWindowExW error: %lu\nCreation stage: %ld\nOwner HWND valid: %s\n%s",
             static_cast<unsigned long>(error),
             static_cast<long>(stage), IsWindow(owner) ? L"yes" : L"no",
             system_message[0] ? system_message : L"(システム詳細なし)");
-        OutputDebugStringA((std::string("BeckyAntiSpam: CreateWindowExW failed error=")+std::to_string(error)+"\\n").c_str());
+        OutputDebugStringA((std::string("BeckyAntiSpam: CreateWindowExW failed error=")+std::to_string(error)+"\n").c_str());
         MessageBoxW(owner,message,L"Becky AntiSpam",MB_OK|MB_ICONERROR);
     }
 }
