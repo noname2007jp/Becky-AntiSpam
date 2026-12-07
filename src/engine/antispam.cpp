@@ -278,14 +278,19 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
             add(r, "auth.dmarc_fail", 25, "DMARC認証がfail");
     }
 
-    if (settings_.enable_header_analysis && settings_.enable_identity_analysis && m.trusted_return_path && !m.from.empty() && !m.return_path.empty()) {
-        const auto from = lower(m.from);
-        const auto path = lower(m.return_path);
-        const auto at1 = from.rfind('@');
-        const auto at2 = path.rfind('@');
-        if (at1 != std::string::npos && at2 != std::string::npos &&
-            from.substr(at1 + 1) != path.substr(at2 + 1))
-            add(r, "header.return_path_mismatch", 10, "FromとReturn-Pathのドメインが不一致");
+    if (settings_.enable_header_analysis && settings_.enable_identity_analysis &&
+        m.trusted_return_path && !m.from.empty()) {
+        const auto from_domain = extract_from_domain(m.from);
+        const auto return_domain = extract_from_domain(m.return_path);
+        const auto reply_domain = extract_from_domain(m.reply_to);
+        if (!from_domain.empty() && !return_domain.empty() &&
+            from_domain != return_domain)
+            add(r, "header.return_path_mismatch", 10,
+                "FromとReturn-Pathのドメインが不一致");
+        if (!from_domain.empty() && !reply_domain.empty() &&
+            from_domain != reply_domain)
+            add(r, "header.reply_to_mismatch", 5,
+                "FromとReply-Toのドメインが不一致（補助情報）");
     }
 
     // Brand impersonation: compare a matched brand in Subject / From display name
