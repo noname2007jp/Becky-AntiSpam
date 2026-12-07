@@ -8,22 +8,17 @@
 #include "data_paths.hpp"
 
 namespace {
-constexpr int kLogId = 7101;
-constexpr int kTestId = 7102;
-constexpr int kSaveId = 7103;
-constexpr int kCloseId = 7104;
-constexpr int kFolderId = 7105;
-constexpr int kMigrationId = 7108;
-constexpr int kHamKeyId = 7109;
-constexpr int kSpamKeyId = 7110;
+constexpr int kLogId = 7101, kTestId = 7102, kSaveId = 7103, kCloseId = 7104;
+constexpr int kFolderId = 7105, kMigrationId = 7108, kHamKeyId = 7109, kSpamKeyId = 7110;
+constexpr int kHeaderId = 7111, kSpfId = 7112, kDkimId = 7113, kDmarcId = 7114;
+constexpr int kReceivedId = 7115, kIdentityId = 7116, kIpDbId = 7117, kDomainDbId = 7118;
+constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121;
 
-HWND g_window = nullptr;
-HWND g_log = nullptr;
-HWND g_test = nullptr;
-HWND g_ham_key = nullptr;
-HWND g_spam_key = nullptr;
-std::wstring g_dir;
-std::wstring g_ini;
+HWND g_window = nullptr, g_log = nullptr, g_test = nullptr, g_ham_key = nullptr, g_spam_key = nullptr;
+HWND g_header = nullptr, g_spf = nullptr, g_dkim = nullptr, g_dmarc = nullptr, g_received = nullptr;
+HWND g_identity = nullptr, g_ip_db = nullptr, g_domain_db = nullptr, g_db_type = nullptr;
+HWND g_dqs_key = nullptr, g_local_db = nullptr;
+std::wstring g_dir, g_ini;
 
 void font(HWND h) {
     if (h) SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
@@ -33,152 +28,140 @@ HWND control(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style,
     HWND v = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
         x, y, w, h, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
         GetModuleHandleW(nullptr), nullptr);
-    font(v);
-    return v;
+    font(v); return v;
 }
 bool paths() {
-    std::filesystem::path directory;
-    std::wstring error;
+    std::filesystem::path directory; std::wstring error;
     if (!beckyas::plugin::prepare_data_directory(directory, &error)) {
-        MessageBoxW(nullptr, error.c_str(), L"Becky AntiSpam", MB_OK | MB_ICONERROR);
-        return false;
+        MessageBoxW(nullptr, error.c_str(), L"Becky AntiSpam", MB_OK | MB_ICONERROR); return false;
     }
-    g_dir = directory.wstring();
-    g_ini = g_dir + L"\\settings.ini";
-    return true;
+    g_dir = directory.wstring(); g_ini = g_dir + L"\\settings.ini"; return true;
 }
-void toggle_test() {
-    if (g_test) EnableWindow(g_test, SendMessageW(g_log, BM_GETCHECK, 0, 0) == BST_CHECKED);
+void check(HWND h, const wchar_t* section, const wchar_t* key, int fallback) {
+    SendMessageW(h, BM_SETCHECK, GetPrivateProfileIntW(section, key, fallback, g_ini.c_str()) ? BST_CHECKED : BST_UNCHECKED, 0);
 }
+bool checked(HWND h) { return SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; }
 void load() {
-    SendMessageW(g_log, BM_SETCHECK,
-        GetPrivateProfileIntW(L"logging", L"enabled", 1, g_ini.c_str()) ? BST_CHECKED : BST_UNCHECKED, 0);
-    SendMessageW(g_test, BM_SETCHECK,
-        GetPrivateProfileIntW(L"test_mode", L"enabled", 0, g_ini.c_str()) ? BST_CHECKED : BST_UNCHECKED, 0);
-    toggle_test();
-    wchar_t ham[8] = L"H", spam[8] = L"S";
-    GetPrivateProfileStringW(L"review", L"ham_key", L"H", ham, 8, g_ini.c_str());
-    GetPrivateProfileStringW(L"review", L"spam_key", L"S", spam, 8, g_ini.c_str());
-    SetWindowTextW(g_ham_key, ham);
-    SetWindowTextW(g_spam_key, spam);
+    check(g_log,L"logging",L"enabled",1); check(g_test,L"test_mode",L"enabled",0);
+    wchar_t ham[8]=L"H", spam[8]=L"S", key[128]{};
+    GetPrivateProfileStringW(L"review",L"ham_key",L"H",ham,8,g_ini.c_str());
+    GetPrivateProfileStringW(L"review",L"spam_key",L"S",spam,8,g_ini.c_str());
+    SetWindowTextW(g_ham_key,ham); SetWindowTextW(g_spam_key,spam);
+    check(g_header,L"header_check",L"enabled",0);
+    check(g_spf,L"header_check",L"spf",1); check(g_dkim,L"header_check",L"dkim",1);
+    check(g_dmarc,L"header_check",L"dmarc",1); check(g_received,L"header_check",L"received",1);
+    check(g_identity,L"header_check",L"identity",1);
+    check(g_ip_db,L"blacklist",L"ip_enabled",0); check(g_domain_db,L"blacklist",L"domain_enabled",0);
+    check(g_local_db,L"blacklist",L"local_enabled",1);
+    const int type=GetPrivateProfileIntW(L"blacklist",L"provider",0,g_ini.c_str());
+    SendMessageW(g_db_type,CB_SETCURSEL,type>=0&&type<=2?type:0,0);
+    GetPrivateProfileStringW(L"blacklist",L"dqs_key",L"",key,128,g_ini.c_str());
+    SetWindowTextW(g_dqs_key,key);
 }
 bool save() {
-    const wchar_t* a = SendMessageW(g_log, BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : L"0";
-    const wchar_t* b = SendMessageW(g_test, BM_GETCHECK, 0, 0) == BST_CHECKED ? L"1" : L"0";
-    wchar_t ham[8]{}, spam[8]{};
-    GetWindowTextW(g_ham_key, ham, 8);
-    GetWindowTextW(g_spam_key, spam, 8);
-    if (wcslen(ham) != 1 || wcslen(spam) != 1 ||
-        towupper(ham[0]) < L'A' || towupper(ham[0]) > L'Z' ||
-        towupper(spam[0]) < L'A' || towupper(spam[0]) > L'Z' ||
-        towupper(ham[0]) == towupper(spam[0])) {
-        MessageBoxW(g_window, L"正常・迷惑のキーは、重複しないアルファベット1文字（A～Z）を指定してください。",
-                    L"入力内容の確認", MB_OK | MB_ICONWARNING);
+    wchar_t ham[8]{}, spam[8]{}, key[128]{};
+    GetWindowTextW(g_ham_key,ham,8); GetWindowTextW(g_spam_key,spam,8);
+    if (wcslen(ham)!=1 || wcslen(spam)!=1 || towupper(ham[0])<L'A' || towupper(ham[0])>L'Z' ||
+        towupper(spam[0])<L'A' || towupper(spam[0])>L'Z' || towupper(ham[0])==towupper(spam[0])) {
+        MessageBoxW(g_window,L"正常・迷惑のキーは、重複しないアルファベット1文字（A～Z）を指定してください。",L"入力内容の確認",MB_OK|MB_ICONWARNING);
         return false;
     }
-    ham[0] = towupper(ham[0]); spam[0] = towupper(spam[0]);
-    return WritePrivateProfileStringW(L"logging", L"enabled", a, g_ini.c_str()) &&
-           WritePrivateProfileStringW(L"test_mode", L"enabled", b, g_ini.c_str()) &&
-           WritePrivateProfileStringW(L"review", L"ham_key", ham, g_ini.c_str()) &&
-           WritePrivateProfileStringW(L"review", L"spam_key", spam, g_ini.c_str());
+    ham[0]=towupper(ham[0]); spam[0]=towupper(spam[0]);
+    GetWindowTextW(g_dqs_key,key,128);
+    const int type=static_cast<int>(SendMessageW(g_db_type,CB_GETCURSEL,0,0));
+    auto write_check=[&](const wchar_t* section,const wchar_t* name,HWND h) {
+        return WritePrivateProfileStringW(section,name,checked(h)?L"1":L"0",g_ini.c_str())!=FALSE;
+    };
+    bool ok=true;
+    ok &= write_check(L"logging",L"enabled",g_log);
+    ok &= write_check(L"test_mode",L"enabled",g_test);
+    ok &= WritePrivateProfileStringW(L"review",L"ham_key",ham,g_ini.c_str())!=FALSE;
+    ok &= WritePrivateProfileStringW(L"review",L"spam_key",spam,g_ini.c_str())!=FALSE;
+    ok &= write_check(L"header_check",L"enabled",g_header);
+    ok &= write_check(L"header_check",L"spf",g_spf);
+    ok &= write_check(L"header_check",L"dkim",g_dkim);
+    ok &= write_check(L"header_check",L"dmarc",g_dmarc);
+    ok &= write_check(L"header_check",L"received",g_received);
+    ok &= write_check(L"header_check",L"identity",g_identity);
+    ok &= WritePrivateProfileStringW(L"blacklist",L"provider",type>=0&&type<=2?(type==0?L"0":type==1?L"1":L"2"):L"0",g_ini.c_str())!=FALSE;
+    ok &= write_check(L"blacklist",L"ip_enabled",g_ip_db);
+    ok &= write_check(L"blacklist",L"domain_enabled",g_domain_db);
+    ok &= write_check(L"blacklist",L"local_enabled",g_local_db);
+    ok &= WritePrivateProfileStringW(L"blacklist",L"dqs_key",key,g_ini.c_str())!=FALSE;
+    return ok;
 }
 void show_migration(HWND hwnd) {
-    std::wstring message =
-        L"Becky AntiSpam の設定と学習データは、次のフォルダーに保存されています。\n\n";
-    message += g_dir;
-    message +=
-        L"\n\n【別のPCへの移行手順】\n"
-        L"1. 移行元PCでBecky!を完全に終了します。\n"
-        L"2. 上記の「BeckyAntiSpam」フォルダー全体をコピーします。\n"
-        L"3. 移行先PCでBecky!を一度起動して終了し、データ保存先を作成します。\n"
-        L"4. 移行先PCの設定画面で「フォルダーを開く」を押し、表示された場所にコピーしたフォルダーの中身を上書きコピーします。\n"
-        L"5. Becky!を起動します。\n\n"
-        L"【注意】\n"
-        L"・コピーの前に、移行元・移行先のBecky!を必ず終了してください。\n"
-        L"・移行先に既存データがある場合は、先に別の場所へバックアップしてください。\n"
-        L"・移行元と移行先で保存先のパスが異なる場合があります。移行先では、そのPCの設定画面に表示された保存先を使用してください。\n"
-        L"・メール本文やメールデータは、このフォルダーには保存していません。";
-    MessageBoxW(hwnd, message.c_str(), L"Becky AntiSpam - データ移行方法",
-                MB_OK | MB_ICONINFORMATION);
+    std::wstring message=L"Becky AntiSpam の設定と学習データは、次のフォルダーに保存されています。\n\n"+g_dir;
+    message+=L"\n\n【別のPCへの移行手順】\n1. 移行元PCでBecky!を完全に終了します。\n2. 上記の「BeckyAntiSpam」フォルダー全体をコピーします。\n3. 移行先PCでBecky!を一度起動して終了し、データ保存先を作成します。\n4. 移行先PCの設定画面で「フォルダーを開く」を押し、表示された場所にコピーしたフォルダーの中身を上書きコピーします。\n5. Becky!を起動します。\n\n【注意】\n・コピーの前に、移行元・移行先のBecky!を必ず終了してください。\n・移行先に既存データがある場合は、先に別の場所へバックアップしてください。\n・移行元と移行先で保存先のパスが異なる場合があります。\n・メール本文やメールデータは、このフォルダーには保存していません。";
+    MessageBoxW(hwnd,message.c_str(),L"Becky AntiSpam - データ移行方法",MB_OK|MB_ICONINFORMATION);
 }
-LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
+LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
+    switch(msg) {
     case WM_CREATE:
-        control(hwnd, L"STATIC", L"Becky AntiSpam の動作設定", 0, 18, 14, 430, 24);
-        control(hwnd, L"BUTTON", L"ログ出力", BS_GROUPBOX, 16, 44, 452, 125);
-        g_log = control(hwnd, L"BUTTON", L"通常ログを出力する（operation.log）",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 32, 70, 420, 24, kLogId);
-        g_test = control(hwnd, L"BUTTON", L"詳細テストログを出力する（test-detail.log）",
-            BS_AUTOCHECKBOX | WS_TABSTOP, 32, 101, 420, 24, kTestId);
-        control(hwnd, L"STATIC", L"詳細ログには解析結果・判定ルール・警告が記録されます。通常運用ではOFFを推奨します。",
-            0, 32, 132, 420, 30);
-        control(hwnd, L"BUTTON", L"判定キー", BS_GROUPBOX, 16, 180, 452, 94);
-        control(hwnd, L"STATIC", L"正常として確定：", 0, 30, 204, 125, 22);
-        g_ham_key = control(hwnd, L"EDIT", L"H", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 160, 201, 42, 24, kHamKeyId);
-        control(hwnd, L"STATIC", L"迷惑として確定：", 0, 230, 204, 125, 22);
-        g_spam_key = control(hwnd, L"EDIT", L"S", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 360, 201, 42, 24, kSpamKeyId);
-        control(hwnd, L"STATIC", L"アルファベット1文字。正常・迷惑で異なるキーを指定します。", 0, 30, 239, 420, 20);
-        control(hwnd, L"BUTTON", L"データ保存先", BS_GROUPBOX, 16, 286, 452, 102);
-        control(hwnd, L"STATIC", g_dir.c_str(), SS_LEFT | SS_PATHELLIPSIS,
-            30, 308, 420, 20);
-        control(hwnd, L"BUTTON", L"フォルダーを開く", BS_PUSHBUTTON | WS_TABSTOP,
-            30, 338, 140, 26, kFolderId);
-        control(hwnd, L"BUTTON", L"移行方法", BS_PUSHBUTTON | WS_TABSTOP,
-            182, 338, 120, 26, kMigrationId);
-        control(hwnd, L"STATIC", L"※ メールの移動・削除は行いません。",
-            0, 18, 398, 450, 24);
-        // Keep the action buttons clear of the client-area bottom edge.
-        // Right-aligned with a 10px gap and approximately 12px bottom margin.
-        control(hwnd, L"BUTTON", L"保存", BS_DEFPUSHBUTTON | WS_TABSTOP, 300, 432, 78, 28, kSaveId);
-        control(hwnd, L"BUTTON", L"閉じる", BS_PUSHBUTTON | WS_TABSTOP, 388, 432, 78, 28, kCloseId);
-        load();
-        return 0;
+        control(hwnd,L"STATIC",L"Becky AntiSpam の動作設定",0,18,10,450,22);
+        control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,452,100);
+        g_log=control(hwnd,L"BUTTON",L"通常ログを出力する（operation.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,58,420,22,kLogId);
+        g_test=control(hwnd,L"BUTTON",L"詳細テストログを出力する（test-detail.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,84,420,22,kTestId);
+        control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,452,78);
+        control(hwnd,L"STATIC",L"正常：",0,30,166,60,22);
+        g_ham_key=control(hwnd,L"EDIT",L"H",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
+        control(hwnd,L"STATIC",L"迷惑：",0,170,166,60,22);
+        g_spam_key=control(hwnd,L"EDIT",L"S",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,228,163,38,23,kSpamKeyId);
+        control(hwnd,L"BUTTON",L"ヘッダー解析",BS_GROUPBOX,16,226,452,144);
+        g_header=control(hwnd,L"BUTTON",L"ヘッダー解析を有効にする",BS_AUTOCHECKBOX|WS_TABSTOP,30,247,420,22,kHeaderId);
+        g_spf=control(hwnd,L"BUTTON",L"SPF",BS_AUTOCHECKBOX|WS_TABSTOP,42,274,75,22,kSpfId);
+        g_dkim=control(hwnd,L"BUTTON",L"DKIM",BS_AUTOCHECKBOX|WS_TABSTOP,126,274,75,22,kDkimId);
+        g_dmarc=control(hwnd,L"BUTTON",L"DMARC",BS_AUTOCHECKBOX|WS_TABSTOP,210,274,90,22,kDmarcId);
+        g_received=control(hwnd,L"BUTTON",L"Received経路",BS_AUTOCHECKBOX|WS_TABSTOP,42,302,130,22,kReceivedId);
+        g_identity=control(hwnd,L"BUTTON",L"From / Return-Path / Reply-To整合性",BS_AUTOCHECKBOX|WS_TABSTOP,190,302,255,22,kIdentityId);
+        control(hwnd,L"STATIC",L"認証結果は信頼できる受信サーバーのAuthentication-Resultsのみ利用します。",0,30,335,420,24);
+        control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,376,452,154);
+        control(hwnd,L"STATIC",L"照会先：",0,30,398,70,22);
+        g_db_type=control(hwnd,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,102,395,340,120,kDbTypeId);
+        SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"無効（ローカルDBのみ）"));
+        SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus 公開DNSBL（利用条件を満たす場合）"));
+        SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus DQS（キーが必要）"));
+        g_local_db=control(hwnd,L"BUTTON",L"ローカルSQLiteリストを使用",BS_AUTOCHECKBOX|WS_TABSTOP,30,425,220,22,kLocalDbId);
+        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN",BS_AUTOCHECKBOX|WS_TABSTOP,260,425,80,22,kIpDbId);
+        g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,345,425,100,22,kDomainDbId);
+        control(hwnd,L"STATIC",L"DQSキー：",0,30,455,75,22);
+        g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,110,452,330,23,kDqsKeyId);
+        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,488,420,22);
+        control(hwnd,L"BUTTON",L"データ保存先",BS_GROUPBOX,16,536,452,78);
+        control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,555,420,18);
+        control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,580,135,24,kFolderId);
+        control(hwnd,L"BUTTON",L"移行方法",BS_PUSHBUTTON|WS_TABSTOP,178,580,110,24,kMigrationId);
+        control(hwnd,L"BUTTON",L"保存",BS_DEFPUSHBUTTON|WS_TABSTOP,300,635,78,26,kSaveId);
+        control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,635,78,26,kCloseId);
+        load(); return 0;
     case WM_COMMAND:
-        if (LOWORD(wp) == kLogId) { toggle_test(); return 0; }
-        if (LOWORD(wp) == kFolderId) {
-            ShellExecuteW(hwnd, L"open", g_dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return 0;
-        }
-        if (LOWORD(wp) == kMigrationId) { show_migration(hwnd); return 0; }
-        if (LOWORD(wp) == kSaveId) {
-            if (save()) MessageBoxW(hwnd, L"設定を保存しました。\nBecky! を再起動すると反映されます。",
-                                    L"Becky AntiSpam", MB_OK | MB_ICONINFORMATION);
-            else MessageBoxW(hwnd, L"設定ファイルを保存できませんでした。",
-                             L"Becky AntiSpam", MB_OK | MB_ICONERROR);
+        if(LOWORD(wp)==kFolderId){ShellExecuteW(hwnd,L"open",g_dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
+        if(LOWORD(wp)==kMigrationId){show_migration(hwnd);return 0;}
+        if(LOWORD(wp)==kSaveId){
+            if(save()) MessageBoxW(hwnd,L"設定を保存しました。\nBecky! を再起動すると反映されます。",L"Becky AntiSpam",MB_OK|MB_ICONINFORMATION);
+            else MessageBoxW(hwnd,L"設定ファイルを保存できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
             return 0;
         }
-        if (LOWORD(wp) == kCloseId) { DestroyWindow(hwnd); return 0; }
+        if(LOWORD(wp)==kCloseId){DestroyWindow(hwnd);return 0;}
         break;
     case WM_CLOSE: DestroyWindow(hwnd); return 0;
     case WM_DESTROY:
-        g_window = nullptr; g_log = nullptr; g_test = nullptr; g_ham_key = nullptr; g_spam_key = nullptr; return 0;
+        g_window=nullptr;g_log=g_test=g_ham_key=g_spam_key=nullptr;
+        g_header=g_spf=g_dkim=g_dmarc=g_received=g_identity=nullptr;
+        g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=nullptr;return 0;
     }
-    return DefWindowProcW(hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd,msg,wp,0);
 }
 void CALLBACK show_settings(HWND owner, LPARAM) {
-    if (g_window && IsWindow(g_window)) {
-        ShowWindow(g_window, SW_SHOWNORMAL); SetForegroundWindow(g_window); return;
-    }
-    if (!paths()) {
-        MessageBoxW(owner, L"設定フォルダーを準備できませんでした。",
-                    L"Becky AntiSpam", MB_OK | MB_ICONERROR); return;
-    }
-    const wchar_t cls[] = L"BeckyAntiSpamSettingsDialog";
-    static bool registered = false;
-    if (!registered) {
-        WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = dialog_proc;
-        wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1); wc.lpszClassName = cls;
-        if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return;
-        registered = true;
-    }
-    g_window = CreateWindowExW(WS_EX_DLGMODALFRAME, cls, L"Becky AntiSpam - 設定",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, CW_USEDEFAULT, CW_USEDEFAULT,
-        500, 510, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
-    if (g_window) { ShowWindow(g_window, SW_SHOWNORMAL); UpdateWindow(g_window); }
+    if(g_window&&IsWindow(g_window)){ShowWindow(g_window,SW_SHOWNORMAL);SetForegroundWindow(g_window);return;}
+    if(!paths()){MessageBoxW(owner,L"設定フォルダーを準備できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);return;}
+    const wchar_t cls[]=L"BeckyAntiSpamSettingsDialog"; static bool registered=false;
+    if(!registered){WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.lpfnWndProc=dialog_proc;wc.hInstance=GetModuleHandleW(nullptr);
+        wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);wc.lpszClassName=cls;
+        if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;registered=true;}
+    g_window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Becky AntiSpam - 設定",
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,710,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
 }
 } // namespace
-
-int show_plugin_setup(HWND owner) {
-    show_settings(owner, 0);
-    return (g_window && IsWindow(g_window)) ? 1 : 0;
-}
+int show_plugin_setup(HWND owner){show_settings(owner,0);return(g_window&&IsWindow(g_window))?1:0;}
