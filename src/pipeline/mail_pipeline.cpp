@@ -51,9 +51,12 @@ bool MailPipeline::analyze(const std::string& raw_message,
             parsed.message.trusted_authentication_results = true;
             parsed.message.trusted_return_path = settings_.enable_identity_analysis;
             if (settings_.enable_authentication_rules) {
-                parsed.message.spf_result = auth_value(auth, "spf");
-                parsed.message.dkim_result = auth_value(auth, "dkim");
-                parsed.message.dmarc_result = auth_value(auth, "dmarc");
+                if (settings_.enable_spf_check)
+                    parsed.message.spf_result = auth_value(auth, "spf");
+                if (settings_.enable_dkim_check)
+                    parsed.message.dkim_result = auth_value(auth, "dkim");
+                if (settings_.enable_dmarc_check)
+                    parsed.message.dmarc_result = auth_value(auth, "dmarc");
             }
             break;
         }
