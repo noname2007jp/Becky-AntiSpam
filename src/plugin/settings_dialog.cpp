@@ -222,8 +222,16 @@ void CALLBACK show_settings(HWND owner, LPARAM) {
     if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
     else {
         const DWORD error=GetLastError();
+        wchar_t message[512]{};
+        wchar_t system_message[256]{};
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+            nullptr, error, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
+            system_message, static_cast<DWORD>(std::size(system_message)), nullptr);
+        swprintf_s(message, L"設定画面を作成できませんでした。\\n\\nCreateWindowExW error: %lu\\n%s",
+            static_cast<unsigned long>(error),
+            system_message[0] ? system_message : L"(システム詳細なし)");
         OutputDebugStringA((std::string("BeckyAntiSpam: CreateWindowExW failed error=")+std::to_string(error)+"\\n").c_str());
-        MessageBoxW(owner,L"設定画面を作成できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
+        MessageBoxW(owner,message,L"Becky AntiSpam",MB_OK|MB_ICONERROR);
     }
 }
 } // namespace
