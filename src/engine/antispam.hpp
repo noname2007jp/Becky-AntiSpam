@@ -31,6 +31,9 @@ struct Settings {
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
     bool enable_header_analysis = false;
+    bool enable_spf_check = true;
+    bool enable_dkim_check = true;
+    bool enable_dmarc_check = true;
     bool enable_received_analysis = true;
     bool enable_identity_analysis = true;
     std::string trusted_authserv_id;
