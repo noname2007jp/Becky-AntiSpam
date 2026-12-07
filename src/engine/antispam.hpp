@@ -30,7 +30,7 @@ struct Settings {
     int review_threshold = 30;
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
-    bool enable_header_analysis = false;
+    bool enable_header_analysis = true;
     bool enable_spf_check = true;
     bool enable_dkim_check = true;
     bool enable_dmarc_check = true;
