@@ -219,8 +219,46 @@ bool initialize_plugin() {
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
     beckyas::Settings classifier_settings;
     classifier_settings.brand_rules = std::move(brand_rules);
-    operational_log("INFO", std::string("brand rules loaded count=") +
-        std::to_string(classifier_settings.brand_rules.size()));
+    classifier_settings.enable_header_analysis =
+        GetPrivateProfileIntW(L"header_check", L"enabled", 0, ini.c_str()) != 0;
+    classifier_settings.enable_authentication_rules = classifier_settings.enable_header_analysis;
+    classifier_settings.enable_spf_check =
+        GetPrivateProfileIntW(L"header_check", L"spf", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dkim_check =
+        GetPrivateProfileIntW(L"header_check", L"dkim", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dmarc_check =
+        GetPrivateProfileIntW(L"header_check", L"dmarc", 1, ini.c_str()) != 0;
+    classifier_settings.enable_received_analysis =
+        GetPrivateProfileIntW(L"header_check", L"received", 1, ini.c_str()) != 0;
+    classifier_settings.enable_identity_analysis =
+        GetPrivateProfileIntW(L"header_check", L"identity", 1, ini.c_str()) != 0;
+    wchar_t trusted_authserv[256]{};
+    GetPrivateProfileStringW(L"header_check", L"trusted_authserv_id", L"",
+        trusted_authserv, 256, ini.c_str());
+    const int authserv_bytes = WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+        nullptr, 0, nullptr, nullptr);
+    if (authserv_bytes > 1) {
+        classifier_settings.trusted_authserv_id.resize(static_cast<std::size_t>(authserv_bytes - 1));
+        WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+            classifier_settings.trusted_authserv_id.data(), authserv_bytes, nullptr, nullptr);
+    }
+    const int blacklist_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+    const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_domain = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_local = GetPrivateProfileIntW(L"blacklist", L"local_enabled", 1, ini.c_str()) != 0;
+    operational_log("INFO", std::string("header settings enabled=") +
+        (classifier_settings.enable_header_analysis ? "on" : "off") +
+        " trusted_authserv_configured=" +
+        (classifier_settings.trusted_authserv_id.empty() ? "no" : "yes") +
+        " spf=" + (classifier_settings.enable_spf_check ? "on" : "off") +
+        " dkim=" + (classifier_settings.enable_dkim_check ? "on" : "off") +
+        " dmarc=" + (classifier_settings.enable_dmarc_check ? "on" : "off") +
+        " received=" + (classifier_settings.enable_received_analysis ? "on" : "off") +
+        " identity=" + (classifier_settings.enable_identity_analysis ? "on" : "off"));
+    operational_log("INFO", std::string("blacklist settings provider=") +
+        std::to_string(blacklist_provider) + " ip=" + (blacklist_ip ? "on" : "off") +
+        " domain=" + (blacklist_domain ? "on" : "off") +
+        " local=" + (blacklist_local ? "on" : "off"));
     g_pipeline = std::make_unique<beckyas::MailPipeline>(*g_store, classifier_settings);
     std::string error;
     if (!g_pipeline->initialize(&error)) {
