@@ -30,6 +30,10 @@ struct Settings {
     int review_threshold = 30;
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
+    bool enable_header_analysis = false;
+    bool enable_received_analysis = true;
+    bool enable_identity_analysis = true;
+    std::string trusted_authserv_id;
     std::vector<BrandRule> brand_rules;
 };
 
