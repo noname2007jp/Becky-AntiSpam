@@ -5,6 +5,8 @@
 #include <string>
 #include <filesystem>
 #include <cwctype>
+#include <vector>
+#include <wincrypt.h>
 #include "data_paths.hpp"
 
 namespace {
@@ -41,6 +43,35 @@ void check(HWND h, const wchar_t* section, const wchar_t* key, int fallback) {
     SendMessageW(h, BM_SETCHECK, GetPrivateProfileIntW(section, key, fallback, g_ini.c_str()) ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 bool checked(HWND h) { return SendMessageW(h, BM_GETCHECK, 0, 0) == BST_CHECKED; }
+std::wstring hex_encode(const BYTE* data, DWORD size) {
+    static constexpr wchar_t digits[]=L"0123456789ABCDEF";
+    std::wstring out; out.reserve(size*2);
+    for(DWORD i=0;i<size;++i){out.push_back(digits[data[i]>>4]);out.push_back(digits[data[i]&15]);}
+    return out;
+}
+bool hex_decode(const std::wstring& value,std::vector<BYTE>& out) {
+    if(value.empty() || value.size()%2) return false;
+    auto nibble=[](wchar_t c)->int{if(c>=L'0'&&c<=L'9')return c-L'0';if(c>=L'a'&&c<=L'f')return c-L'a'+10;if(c>=L'A'&&c<=L'F')return c-L'A'+10;return -1;};
+    out.clear();out.reserve(value.size()/2);
+    for(std::size_t i=0;i<value.size();i+=2){int a=nibble(value[i]),b=nibble(value[i+1]);if(a<0||b<0)return false;out.push_back(static_cast<BYTE>((a<<4)|b));}
+    return true;
+}
+std::wstring protect_key(const wchar_t* plain) {
+    if(!plain||!*plain)return {};
+    DATA_BLOB input{static_cast<DWORD>((wcslen(plain)+1)*sizeof(wchar_t)),reinterpret_cast<BYTE*>(const_cast<wchar_t*>(plain))};
+    DATA_BLOB output{};
+    if(!CryptProtectData(&input,L"Becky AntiSpam Spamhaus DQS key",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output))return {};
+    auto encoded=hex_encode(output.pbData,output.cbData);LocalFree(output.pbData);return encoded;
+}
+std::wstring unprotect_key(const std::wstring& encoded) {
+    std::vector<BYTE> bytes;if(!hex_decode(encoded,bytes))return {};
+    DATA_BLOB input{static_cast<DWORD>(bytes.size()),bytes.data()},output{};
+    if(!CryptUnprotectData(&input,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&output))return {};
+    std::wstring plain;
+    if(output.cbData>=sizeof(wchar_t) && output.cbData%sizeof(wchar_t)==0)
+        plain.assign(reinterpret_cast<wchar_t*>(output.pbData),output.cbData/sizeof(wchar_t));
+    LocalFree(output.pbData);return plain;
+}
 void load() {
     check(g_log,L"logging",L"enabled",1); check(g_test,L"test_mode",L"enabled",0);
     wchar_t ham[8]=L"H", spam[8]=L"S", key[128]{};
@@ -55,8 +86,10 @@ void load() {
     check(g_local_db,L"blacklist",L"local_enabled",1);
     const int type=GetPrivateProfileIntW(L"blacklist",L"provider",0,g_ini.c_str());
     SendMessageW(g_db_type,CB_SETCURSEL,type>=0&&type<=2?type:0,0);
-    GetPrivateProfileStringW(L"blacklist",L"dqs_key",L"",key,128,g_ini.c_str());
-    SetWindowTextW(g_dqs_key,key);
+    wchar_t protected_key[1024]{};
+    GetPrivateProfileStringW(L"blacklist",L"dqs_key_protected",L"",protected_key,1024,g_ini.c_str());
+    const auto plain_key=unprotect_key(protected_key);
+    SetWindowTextW(g_dqs_key,plain_key.c_str());
 }
 bool save() {
     wchar_t ham[8]{}, spam[8]{}, key[128]{};
@@ -87,7 +120,13 @@ bool save() {
     ok &= write_check(L"blacklist",L"ip_enabled",g_ip_db);
     ok &= write_check(L"blacklist",L"domain_enabled",g_domain_db);
     ok &= write_check(L"blacklist",L"local_enabled",g_local_db);
-    ok &= WritePrivateProfileStringW(L"blacklist",L"dqs_key",key,g_ini.c_str())!=FALSE;
+    const auto protected_key=protect_key(key);
+    if(key[0] && protected_key.empty()) {
+        MessageBoxW(g_window,L"DQSキーをWindows DPAPIで保護できませんでした。設定は保存されません。",L"設定エラー",MB_OK|MB_ICONERROR);
+        SecureZeroMemory(key,sizeof(key));return false;
+    }
+    ok &= WritePrivateProfileStringW(L"blacklist",L"dqs_key_protected",protected_key.c_str(),g_ini.c_str())!=FALSE;
+    SecureZeroMemory(key,sizeof(key));
     return ok;
 }
 void show_migration(HWND hwnd) {
