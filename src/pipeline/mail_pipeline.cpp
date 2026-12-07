@@ -2,10 +2,35 @@
 
 #include "sha256.hpp"
 
+#include <algorithm>
+#include <cctype>
+
 namespace beckyas {
+namespace {
+std::string lower_ascii(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(),
+        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return value;
+}
+std::string auth_value(const std::string& header, const char* key) {
+    const auto lower = lower_ascii(header);
+    const std::string needle = std::string(key) + "=";
+    auto pos = lower.find(needle);
+    if (pos == std::string::npos) return {};
+    pos += needle.size();
+    auto end = lower.find_first_of("; \t\r\n", pos);
+    return lower.substr(pos, end == std::string::npos ? end : end - pos);
+}
+bool trusted_authserv(const std::string& header, const std::string& configured) {
+    if (configured.empty()) return false;
+    const auto semicolon = header.find(';');
+    const auto authserv = lower_ascii(header.substr(0, semicolon));
+    return authserv == lower_ascii(configured);
+}
+} // namespace
 
 MailPipeline::MailPipeline(SqliteStore& store, Settings settings, ParseLimits limits)
-    : store_(store), parser_(limits), filter_(settings) {}
+    : store_(store), parser_(limits), settings_(settings), filter_(settings) {}
 
 bool MailPipeline::initialize(std::string* error) {
     if (!store_.is_open() && !store_.open(error)) return false;
@@ -20,7 +45,29 @@ bool MailPipeline::analyze(const std::string& raw_message,
                            std::string* error) {
     if (!initialized_ && !initialize(error)) return false;
     if (!parser_.parse(raw_message, parsed, error)) return false;
+    if (settings_.enable_header_analysis) {
+        for (const auto& auth : parsed.authentication_results) {
+            if (!trusted_authserv(auth, settings_.trusted_authserv_id)) continue;
+            parsed.message.trusted_authentication_results = true;
+            parsed.message.trusted_return_path = settings_.enable_identity_analysis;
+            if (settings_.enable_authentication_rules) {
+                parsed.message.spf_result = auth_value(auth, "spf");
+                parsed.message.dkim_result = auth_value(auth, "dkim");
+                parsed.message.dmarc_result = auth_value(auth, "dmarc");
+            }
+            break;
+        }
+    }
     result = filter_.classify(parsed.message, &model_);
+    if (settings_.enable_header_analysis && settings_.enable_received_analysis) {
+        const auto received_count = static_cast<std::size_t>(std::count_if(
+            parsed.headers.begin(), parsed.headers.end(),
+            [](const HeaderField& h) { return h.name == "received"; }));
+        if (received_count > 0) {
+            result.findings.push_back({"header.received_present",
+                0, "Received経路ヘッダーを解析対象として確認"});
+        }
+    }
     return true;
 }
 
