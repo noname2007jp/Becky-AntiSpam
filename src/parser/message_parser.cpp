@@ -339,6 +339,7 @@ bool MessageParser::parse(const std::string& raw_message, ParsedMail& output, st
     }
     output.message.from = decode_words(header_value(output.headers, "from"));
     output.message.return_path = decode_words(header_value(output.headers, "return-path"));
+    output.message.reply_to = decode_words(header_value(output.headers, "reply-to"));
     output.message.subject = decode_words(header_value(output.headers, "subject"));
     // Only retain stable, non-identity metadata headers for local classification.
     // Sender/recipient addresses, Received paths, Message-ID and authentication
