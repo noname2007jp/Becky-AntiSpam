@@ -143,10 +143,15 @@ void show_migration(HWND hwnd) {
 }
 LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch(msg) {
-    case WM_NCCREATE:
+    case WM_NCCREATE: {
         InterlockedExchange(&g_create_stage, 1);
-        OutputDebugStringA("BeckyAntiSpam: settings WM_NCCREATE entered.\n");
-        return DefWindowProcW(hwnd, msg, wp, lp);
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        OutputDebugStringA(create
+            ? "BeckyAntiSpam: settings WM_NCCREATE entered; CREATESTRUCT valid.\n"
+            : "BeckyAntiSpam: settings WM_NCCREATE entered; CREATESTRUCT missing.\n");
+        // WM_NCCREATE must return TRUE to allow CreateWindowExW to continue.
+        return TRUE;
+    }
     case WM_CREATE:
         InterlockedExchange(&g_create_stage, 2);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\n");
@@ -206,7 +211,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_header=g_spf=g_dkim=g_dmarc=g_received=g_identity=nullptr;
         g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=g_authserv=nullptr;return 0;
     }
-    return DefWindowProcW(hwnd,msg,wp,0);
+    return DefWindowProcW(hwnd,msg,wp,lp);
 }
 void CALLBACK show_settings(HWND owner, LPARAM) {
     if(g_window&&IsWindow(g_window)){ShowWindow(g_window,SW_SHOWNORMAL);SetForegroundWindow(g_window);return;}
