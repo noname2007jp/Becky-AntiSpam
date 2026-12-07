@@ -598,6 +598,7 @@ int main() {
             "Authentication-Results: mx.example.test; spf=fail; dkim=pass; dmarc=fail\r\n"
             "From: sender@from.example.test\r\n"
             "Return-Path: <bounce@return.example.test>\r\n"
+            "Reply-To: support@reply.example.test\r\n"
             "Subject: 通知\r\n\r\n"
             "お知らせです。";
         ParsedMail trusted_parsed;
@@ -611,6 +612,7 @@ int main() {
         assert(has_rule(trusted_result, "auth.spf_fail"));
         assert(has_rule(trusted_result, "auth.dmarc_fail"));
         assert(has_rule(trusted_result, "header.return_path_mismatch"));
+        assert(has_rule(trusted_result, "header.reply_to_mismatch"));
 
         const std::string spoofed_header_mail =
             "Authentication-Results: attacker.example.test; spf=fail; dkim=fail; dmarc=fail\r\n"
