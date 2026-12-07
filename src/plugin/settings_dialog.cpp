@@ -14,12 +14,12 @@ constexpr int kLogId = 7101, kTestId = 7102, kSaveId = 7103, kCloseId = 7104;
 constexpr int kFolderId = 7105, kMigrationId = 7108, kHamKeyId = 7109, kSpamKeyId = 7110;
 constexpr int kHeaderId = 7111, kSpfId = 7112, kDkimId = 7113, kDmarcId = 7114;
 constexpr int kReceivedId = 7115, kIdentityId = 7116, kIpDbId = 7117, kDomainDbId = 7118;
-constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121;
+constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122;
 
 HWND g_window = nullptr, g_log = nullptr, g_test = nullptr, g_ham_key = nullptr, g_spam_key = nullptr;
 HWND g_header = nullptr, g_spf = nullptr, g_dkim = nullptr, g_dmarc = nullptr, g_received = nullptr;
 HWND g_identity = nullptr, g_ip_db = nullptr, g_domain_db = nullptr, g_db_type = nullptr;
-HWND g_dqs_key = nullptr, g_local_db = nullptr;
+HWND g_dqs_key = nullptr, g_local_db = nullptr, g_authserv = nullptr;
 std::wstring g_dir, g_ini;
 
 void font(HWND h) {
@@ -82,6 +82,9 @@ void load() {
     check(g_spf,L"header_check",L"spf",1); check(g_dkim,L"header_check",L"dkim",1);
     check(g_dmarc,L"header_check",L"dmarc",1); check(g_received,L"header_check",L"received",1);
     check(g_identity,L"header_check",L"identity",1);
+    wchar_t authserv[256]{};
+    GetPrivateProfileStringW(L"header_check",L"trusted_authserv_id",L"",authserv,256,g_ini.c_str());
+    SetWindowTextW(g_authserv,authserv);
     check(g_ip_db,L"blacklist",L"ip_enabled",0); check(g_domain_db,L"blacklist",L"domain_enabled",0);
     check(g_local_db,L"blacklist",L"local_enabled",1);
     const int type=GetPrivateProfileIntW(L"blacklist",L"provider",0,g_ini.c_str());
@@ -101,6 +104,7 @@ bool save() {
     }
     ham[0]=towupper(ham[0]); spam[0]=towupper(spam[0]);
     GetWindowTextW(g_dqs_key,key,128);
+    wchar_t authserv[256]{}; GetWindowTextW(g_authserv,authserv,256);
     const int type=static_cast<int>(SendMessageW(g_db_type,CB_GETCURSEL,0,0));
     auto write_check=[&](const wchar_t* section,const wchar_t* name,HWND h) {
         return WritePrivateProfileStringW(section,name,checked(h)?L"1":L"0",g_ini.c_str())!=FALSE;
@@ -116,6 +120,7 @@ bool save() {
     ok &= write_check(L"header_check",L"dmarc",g_dmarc);
     ok &= write_check(L"header_check",L"received",g_received);
     ok &= write_check(L"header_check",L"identity",g_identity);
+    ok &= WritePrivateProfileStringW(L"header_check",L"trusted_authserv_id",authserv,g_ini.c_str())!=FALSE;
     ok &= WritePrivateProfileStringW(L"blacklist",L"provider",type>=0&&type<=2?(type==0?L"0":type==1?L"1":L"2"):L"0",g_ini.c_str())!=FALSE;
     ok &= write_check(L"blacklist",L"ip_enabled",g_ip_db);
     ok &= write_check(L"blacklist",L"domain_enabled",g_domain_db);
@@ -153,7 +158,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
         g_dmarc=control(hwnd,L"BUTTON",L"DMARC",BS_AUTOCHECKBOX|WS_TABSTOP,210,274,90,22,kDmarcId);
         g_received=control(hwnd,L"BUTTON",L"Received経路",BS_AUTOCHECKBOX|WS_TABSTOP,42,302,130,22,kReceivedId);
         g_identity=control(hwnd,L"BUTTON",L"From / Return-Path / Reply-To整合性",BS_AUTOCHECKBOX|WS_TABSTOP,190,302,255,22,kIdentityId);
-        control(hwnd,L"STATIC",L"認証結果は信頼できる受信サーバーのAuthentication-Resultsのみ利用します。",0,30,335,420,24);
+        control(hwnd,L"STATIC",L"信頼するauthserv-id：",0,30,335,140,22);
+        g_authserv=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,175,332,265,23,kAuthservId);
         control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,376,452,154);
         control(hwnd,L"STATIC",L"照会先：",0,30,398,70,22);
         g_db_type=control(hwnd,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,102,395,340,120,kDbTypeId);
@@ -187,7 +193,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
     case WM_DESTROY:
         g_window=nullptr;g_log=g_test=g_ham_key=g_spam_key=nullptr;
         g_header=g_spf=g_dkim=g_dmarc=g_received=g_identity=nullptr;
-        g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=nullptr;return 0;
+        g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=g_authserv=nullptr;return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,0);
 }
