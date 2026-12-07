@@ -24,6 +24,7 @@
 #include <array>
 
 int show_plugin_setup(HWND);
+void set_plugin_module_instance(HINSTANCE);
 
 namespace {
 constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
@@ -574,7 +575,10 @@ void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
 
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(instance);
+        set_plugin_module_instance(instance);
+    }
     return TRUE;
 }
 
