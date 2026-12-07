@@ -238,9 +238,11 @@ bool initialize_plugin() {
     const int authserv_bytes = WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
         nullptr, 0, nullptr, nullptr);
     if (authserv_bytes > 1) {
-        classifier_settings.trusted_authserv_id.resize(static_cast<std::size_t>(authserv_bytes - 1));
-        WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
-            classifier_settings.trusted_authserv_id.data(), authserv_bytes, nullptr, nullptr);
+        classifier_settings.trusted_authserv_id.resize(static_cast<std::size_t>(authserv_bytes));
+        if (WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+            classifier_settings.trusted_authserv_id.data(), authserv_bytes, nullptr, nullptr) > 0)
+            classifier_settings.trusted_authserv_id.pop_back();
+        else classifier_settings.trusted_authserv_id.clear();
     }
     const int blacklist_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
     const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
