@@ -16,6 +16,7 @@ constexpr int kHeaderId = 7111, kSpfId = 7112, kDkimId = 7113, kDmarcId = 7114;
 constexpr int kReceivedId = 7115, kIdentityId = 7116, kIpDbId = 7117, kDomainDbId = 7118;
 constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122;
 
+HINSTANCE g_plugin_instance = nullptr;
 HWND g_window = nullptr, g_log = nullptr, g_test = nullptr, g_ham_key = nullptr, g_spam_key = nullptr;
 HWND g_header = nullptr, g_spf = nullptr, g_dkim = nullptr, g_dmarc = nullptr, g_received = nullptr;
 HWND g_identity = nullptr, g_ip_db = nullptr, g_domain_db = nullptr, g_db_type = nullptr;
@@ -29,7 +30,7 @@ HWND control(HWND parent, const wchar_t* cls, const wchar_t* text, DWORD style,
              int x, int y, int w, int h, int id = 0) {
     HWND v = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
         x, y, w, h, parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
-        GetModuleHandleW(nullptr), nullptr);
+        g_plugin_instance, nullptr);
     font(v); return v;
 }
 bool paths() {
@@ -199,14 +200,33 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
 }
 void CALLBACK show_settings(HWND owner, LPARAM) {
     if(g_window&&IsWindow(g_window)){ShowWindow(g_window,SW_SHOWNORMAL);SetForegroundWindow(g_window);return;}
+    if(!g_plugin_instance){
+        OutputDebugStringA("BeckyAntiSpam: plugin module instance is unavailable.\\n");
+        MessageBoxW(owner,L"プラグインの初期化情報を取得できません。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
+        return;
+    }
     if(!paths()){MessageBoxW(owner,L"設定フォルダーを準備できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);return;}
     const wchar_t cls[]=L"BeckyAntiSpamSettingsDialog"; static bool registered=false;
-    if(!registered){WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.lpfnWndProc=dialog_proc;wc.hInstance=GetModuleHandleW(nullptr);
+    if(!registered){WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.lpfnWndProc=dialog_proc;wc.hInstance=g_plugin_instance;
         wc.hCursor=LoadCursorW(nullptr,MAKEINTRESOURCEW(32512));wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_BTNFACE+1);wc.lpszClassName=cls;
-        if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS)return;registered=true;}
+        if(!RegisterClassExW(&wc)&&GetLastError()!=ERROR_CLASS_ALREADY_EXISTS){
+            const DWORD error=GetLastError();
+            OutputDebugStringA((std::string("BeckyAntiSpam: RegisterClassExW failed error=")+std::to_string(error)+"\\n").c_str());
+            MessageBoxW(owner,L"設定画面のクラスを登録できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
+            return;
+        }
+        registered=true;
+    }
     g_window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Becky AntiSpam - 設定",
-        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,710,owner,nullptr,GetModuleHandleW(nullptr),nullptr);
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,710,owner,nullptr,g_plugin_instance,nullptr);
     if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
+    else {
+        const DWORD error=GetLastError();
+        OutputDebugStringA((std::string("BeckyAntiSpam: CreateWindowExW failed error=")+std::to_string(error)+"\\n").c_str());
+        MessageBoxW(owner,L"設定画面を作成できませんでした。",L"Becky AntiSpam",MB_OK|MB_ICONERROR);
+    }
 }
 } // namespace
+void set_plugin_module_instance(HINSTANCE instance) { g_plugin_instance = instance; }
+
 int show_plugin_setup(HWND owner){show_settings(owner,0);return(g_window&&IsWindow(g_window))?1:0;}
