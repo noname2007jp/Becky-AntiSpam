@@ -141,12 +141,12 @@ void show_migration(HWND hwnd) {
     message+=L"\n\n【別のPCへの移行手順】\n1. 移行元PCでBecky!を完全に終了します。\n2. 上記の「BeckyAntiSpam」フォルダー全体をコピーします。\n3. 移行先PCでBecky!を一度起動して終了し、データ保存先を作成します。\n4. 移行先PCの設定画面で「フォルダーを開く」を押し、表示された場所にコピーしたフォルダーの中身を上書きコピーします。\n5. Becky!を起動します。\n\n【注意】\n・コピーの前に、移行元・移行先のBecky!を必ず終了してください。\n・移行先に既存データがある場合は、先に別の場所へバックアップしてください。\n・移行元と移行先で保存先のパスが異なる場合があります。\n・メール本文やメールデータは、このフォルダーには保存していません。";
     MessageBoxW(hwnd,message.c_str(),L"Becky AntiSpam - データ移行方法",MB_OK|MB_ICONINFORMATION);
 }
-LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM) {
+LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch(msg) {
     case WM_NCCREATE:
         InterlockedExchange(&g_create_stage, 1);
         OutputDebugStringA("BeckyAntiSpam: settings WM_NCCREATE entered.\n");
-        return DefWindowProcW(hwnd, msg, wp, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_CREATE:
         InterlockedExchange(&g_create_stage, 2);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\n");
