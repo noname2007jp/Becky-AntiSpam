@@ -10,6 +10,7 @@ namespace beckyas {
 struct Message {
     std::string from;
     std::string return_path;
+    std::string reply_to;
     std::string subject;
     std::string headers;
     std::string body;
