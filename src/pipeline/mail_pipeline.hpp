@@ -34,6 +34,7 @@ public:
 private:
     SqliteStore& store_;
     MessageParser parser_;
+    Settings settings_;
     Filter filter_;
     BayesianModel model_;
     bool initialized_ = false;
