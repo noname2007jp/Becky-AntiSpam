@@ -283,7 +283,11 @@ bool SqliteStore::open(std::string* error) {
         !ensure_column(db_, "evaluation_results", "bayes_corr_evidence",
                        "REAL", error) ||
         !ensure_column(db_, "evaluation_results", "bayes_corr_features",
-                       "INTEGER NOT NULL DEFAULT 0", error)) {
+                       "INTEGER NOT NULL DEFAULT 0", error) ||
+        !ensure_column(db_, "evaluation_results", "comparison_score",
+                       "INTEGER NOT NULL DEFAULT 0", error) ||
+        !ensure_column(db_, "evaluation_results", "comparison_verdict",
+                       "INTEGER", error)) {
         close();
         return false;
     }
