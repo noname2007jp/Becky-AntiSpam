@@ -532,6 +532,25 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
                                                 double bayes_corr_evidence,
                                                 std::size_t bayes_corr_features,
                                                 std::string* error) {
+    return record_evaluation_result(message_hash, actual_spam, predicted_verdict,
+        score, bayes_probability, ham_samples, spam_samples,
+        bayes_corr_probability, bayes_corr_evidence, bayes_corr_features,
+        score, predicted_verdict, error);
+}
+
+bool SqliteStore::record_evaluation_result(const std::string& message_hash,
+                                                bool actual_spam,
+                                                int predicted_verdict,
+                                                int score,
+                                                double bayes_probability,
+                                                std::size_t ham_samples,
+                                                std::size_t spam_samples,
+                                                double bayes_corr_probability,
+                                                double bayes_corr_evidence,
+                                                std::size_t bayes_corr_features,
+                                                int comparison_score,
+                                                int comparison_verdict,
+                                                std::string* error) {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
         return false;
