@@ -517,7 +517,8 @@ bool SqliteStore::record_evaluation_result(const std::string& message_hash,
                                                 std::size_t spam_samples,
                                                 std::string* error) {
     return record_evaluation_result(message_hash, actual_spam, predicted_verdict,
-        score, bayes_probability, ham_samples, spam_samples, 0.0, 0.0, 0, error);
+        score, bayes_probability, ham_samples, spam_samples, 0.0, 0.0, 0,
+        score, predicted_verdict, error);
 }
 
 bool SqliteStore::record_evaluation_result(const std::string& message_hash,
