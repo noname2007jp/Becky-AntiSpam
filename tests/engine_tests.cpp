@@ -423,8 +423,6 @@ int main() {
     assert(sqlite3_column_int(evaluation_check, 0) == 4);
     assert(sqlite3_column_int(evaluation_check, 1) == 1);
     assert(sqlite3_column_int(evaluation_check, 2) == 3);
-    assert(sqlite3_column_int(evaluation_check, 3) == 18);
-    assert(sqlite3_column_int(evaluation_check, 4) == 0);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_prepare_v2(evaluation_db,
         "SELECT predicted_verdict,actual_label FROM evaluation_results WHERE message_hash=?1",
@@ -444,6 +442,8 @@ int main() {
     assert(std::abs(sqlite3_column_double(evaluation_check, 0) - 0.22) < 1e-12);
     assert(std::abs(sqlite3_column_double(evaluation_check, 1) - (-0.31)) < 1e-12);
     assert(sqlite3_column_int(evaluation_check, 2) == 3);
+    assert(sqlite3_column_int(evaluation_check, 3) == 18);
+    assert(sqlite3_column_int(evaluation_check, 4) == 0);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_close(evaluation_db) == SQLITE_OK);
 
