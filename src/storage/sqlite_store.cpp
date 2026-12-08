@@ -248,7 +248,9 @@ bool SqliteStore::open(std::string* error) {
         " comparison_v2_verdict INTEGER,"
         " bayes_corr_probability REAL,"
         " bayes_corr_evidence REAL,"
-        " bayes_corr_features INTEGER NOT NULL DEFAULT 0);",
+        " bayes_corr_features INTEGER NOT NULL DEFAULT 0,"
+        " comparison_score INTEGER NOT NULL DEFAULT 0,"
+        " comparison_verdict INTEGER);",
         error)) {
         close();
         return false;
