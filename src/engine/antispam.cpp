@@ -419,11 +419,16 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
             add(r, "url.multiple", 8, "複数のURLを検出");
     }
 
+    // Keep rule-only points for a side-by-side candidate without changing the live verdict.
+    const int rule_score = r.score;
+    int shadow_bayes_score = 0;
     if (model) {
         r.bayes_probability = model->spam_probability(text);
         r.bayes_correlation = model->compare_correlation_adjusted(text);
         if (model->spam_samples() >= 5 && model->ham_samples() >= 5) {
             const int bayes_score = static_cast<int>(std::lround(r.bayes_probability * 40.0));
+            shadow_bayes_score = static_cast<int>(
+                std::lround(r.bayes_correlation.probability * 40.0));
             if (bayes_score > 0) add(r, "bayes.probability", bayes_score, "学習モデルによる迷惑メール確率");
         }
     }
@@ -432,6 +437,16 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
     if (r.score >= settings_.spam_threshold) r.verdict = Verdict::Spam;
     else if (r.score >= settings_.review_threshold) r.verdict = Verdict::Review;
     else r.verdict = Verdict::Ham;
+
+    // Substitute correlation-adjusted Bayes points for raw Bayes points in the
+    // shadow candidate. This is diagnostic and never controls filtering.
+    r.comparison_score = std::clamp(rule_score + shadow_bayes_score, 0, 100);
+    if (r.comparison_score >= settings_.spam_threshold)
+        r.comparison_verdict = Verdict::Spam;
+    else if (r.comparison_score >= settings_.review_threshold)
+        r.comparison_verdict = Verdict::Review;
+    else
+        r.comparison_verdict = Verdict::Ham;
     return r;
 }
 
