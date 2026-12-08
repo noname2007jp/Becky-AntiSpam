@@ -106,6 +106,8 @@ public:
                                   double bayes_corr_probability,
                                   double bayes_corr_evidence,
                                   std::size_t bayes_corr_features,
+                                  int comparison_score,
+                                  int comparison_verdict,
                                   std::string* error);
     bool record_evaluation_diagnostics(const std::string& message_hash,
                                        const EvaluationDiagnostics& diagnostics,
