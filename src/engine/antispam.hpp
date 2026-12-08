@@ -65,6 +65,9 @@ struct Result {
     int score = 0;
     double bayes_probability = 0.0;
     BayesCorrelationDiagnostics bayes_correlation;
+    // Shadow candidate using correlation-adjusted Bayes evidence. Diagnostic only.
+    int comparison_score = 0;
+    Verdict comparison_verdict = Verdict::Ham;
     // Privacy-safe diagnostics: booleans/counts only; never retain matched text or domains.
     std::size_t brand_rules_checked = 0;
     bool brand_rule_matched = false;
