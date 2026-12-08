@@ -452,6 +452,10 @@ void evaluate_selected_messages(bool expected_spam) {
                 " bayes_corr_evidence_log_odds=" +
                     std::to_string(result.bayes_correlation.evidence_log_odds) +
                 " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+                " comparison_score=" + std::to_string(result.comparison_score) +
+                " comparison_verdict=" + std::string(
+                    result.comparison_verdict == beckyas::Verdict::Spam ? "Spam" :
+                    result.comparison_verdict == beckyas::Verdict::Review ? "Review" : "Ham") +
                 " findings=" + std::to_string(result.findings.size()) +
                 " training=unchanged");
         }
