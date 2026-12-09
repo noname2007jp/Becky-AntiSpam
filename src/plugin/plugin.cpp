@@ -7,6 +7,8 @@
 #include "tokenizer.hpp"
 #include "data_paths.hpp"
 #include "sha256.hpp"
+#include "spamhaus_dbl.hpp"
+#include "spamhaus_dns.hpp"
 
 #include <cstdio>
 #include <fstream>
