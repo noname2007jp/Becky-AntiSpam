@@ -150,9 +150,10 @@ SpamhausDblSummary check_spamhaus_dbl(
             continue;
         }
 
-        auto promise = std::make_shared<std::promise<DblPolicyResult>>();
-        auto future = promise->get_future();
+        std::future<DblPolicyResult> future;
         try {
+            auto promise = std::make_shared<std::promise<DblPolicyResult>>();
+            future = promise->get_future();
             std::thread([promise, query, cache_key] {
                 DblPolicyResult result;
                 try { result = query_dns(query); }
