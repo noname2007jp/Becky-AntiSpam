@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -25,6 +26,9 @@ struct CachedAnswer {
 std::mutex g_cache_mutex;
 std::unordered_map<std::string, CachedAnswer> g_cache;
 std::atomic<unsigned int> g_active_workers{0};
+std::mutex g_lifecycle_mutex;
+std::condition_variable g_workers_cv;
+bool g_shutting_down = false;
 constexpr unsigned int kMaxWorkers = 4;
 constexpr std::size_t kMaxCacheEntries = 512;
 
@@ -87,7 +91,7 @@ void cache_answer(const std::string& query, const DblPolicyResult& answer) {
 }
 } // namespace
 
-SpamhausDblSummary check_spamhaus_dbl(
+void shutdown_spamhaus_dns() {\n    { std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex); g_shutting_down = true; }\n    std::unique_lock<std::mutex> wait_lock(g_cache_mutex);\n    g_workers_cv.wait(wait_lock, [] { return g_active_workers.load() == 0; });\n}\n\nSpamhausDblSummary check_spamhaus_dbl(
     const std::vector<std::string>& hosts, int provider,
     const std::string& dqs_key, unsigned int timeout_ms) {
     SpamhausDblSummary summary;
@@ -129,7 +133,7 @@ SpamhausDblSummary check_spamhaus_dbl(
                 catch (...) { result = {DblDisposition::Error, 0}; }
                 cache_answer(cache_key, result);
                 try { promise->set_value(result); } catch (...) {}
-                g_active_workers.fetch_sub(1);
+                g_active_workers.fetch_sub(1);\n                g_workers_cv.notify_all();
             }).detach();
         } catch (...) {
             g_active_workers.fetch_sub(1);
