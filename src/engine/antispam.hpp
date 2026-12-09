@@ -14,6 +14,8 @@ struct Message {
     std::string subject;
     std::string headers;
     std::string body;
+    // Raw HTML is retained only in memory for URL extraction; never tokenized or persisted.
+    std::string html_source;
     std::string spf_result;
     std::string dkim_result;
     std::string dmarc_result;
