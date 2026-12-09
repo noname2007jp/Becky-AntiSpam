@@ -4,6 +4,7 @@
 
 #include "spamhaus_dns.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <future>
@@ -29,7 +30,7 @@ constexpr std::size_t kMaxCacheEntries = 512;
 DblPolicyResult query_dns(const std::string& query_name) {
     PDNS_RECORD records = nullptr;
     const DNS_STATUS status = DnsQuery_A(query_name.c_str(), DNS_TYPE_A,
-        DNS_QUERY_STANDARD, nullptr, &records, nullptr);
+        DNS_QUERY_STANDARD | DNS_QUERY_TREAT_AS_FQDN, nullptr, &records, nullptr);
     if (status == DNS_ERROR_RCODE_NAME_ERROR) {
         if (records) DnsRecordListFree(records, DnsFreeRecordList);
         return {DblDisposition::NotListed, 0};
