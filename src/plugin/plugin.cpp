@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wincrypt.h>
 #include <shlobj.h>
 
 #include "mail_pipeline.hpp"
@@ -123,6 +124,49 @@ void test_log(const char* level, const std::string& message) noexcept {
     // operational log so they remain visible if test-detail.log cannot be opened.
     log_line(g_debug_log, level, message, kTestLogLimit);
     log_line(g_audit_log, level, std::string("[TEST] ") + message, kDefaultLogLimit);
+}
+
+
+std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
+    wchar_t encoded[4096]{};
+    GetPrivateProfileStringW(L"blacklist", L"dqs_key_protected", L"",
+        encoded, static_cast<DWORD>(std::size(encoded)), ini.c_str());
+    const std::wstring hex(encoded);
+    if (hex.empty() || (hex.size() % 2) != 0) return {};
+    auto nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+    };
+    std::vector<BYTE> bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int high = nibble(hex[i]), low = nibble(hex[i + 1]);
+        if (high < 0 || low < 0) return {};
+        bytes.push_back(static_cast<BYTE>((high << 4) | low));
+    }
+    DATA_BLOB input{static_cast<DWORD>(bytes.size()), bytes.data()}, output{};
+    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+    std::wstring plain;
+    if (output.cbData >= sizeof(wchar_t) && output.cbData % sizeof(wchar_t) == 0) {
+        plain.assign(reinterpret_cast<const wchar_t*>(output.pbData),
+                     output.cbData / sizeof(wchar_t));
+        while (!plain.empty() && plain.back() == L'\\0') plain.pop_back();
+    }
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    if (plain.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string result(static_cast<std::size_t>(needed), '\\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), result.data(), needed, nullptr, nullptr) <= 0)
+        return {};
+    SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
+    return result;
 }
 
 bool initialize_plugin() {
@@ -678,7 +722,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         }
         if (source.empty() || source.size() > kMaxMessageBytes) return 0;
 
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::unique_lock<std::mutex> lock(g_mutex);
         if (!g_pipeline && !initialize_plugin()) {
             operational_log("ERROR", "filter annotation skipped: pipeline unavailable");
             return 0;
@@ -695,6 +739,45 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             operational_log("ERROR", "filter analysis failed: " + error);
             return 0;
         }
+
+        const auto ini = g_data_dir / L"settings.ini";
+        const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+        const bool dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+        lock.unlock(); // Never hold the pipeline mutex while waiting for DNS.
+
+        beckyas::SpamhausDblSummary dbl;
+        if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+            const auto url_text = parsed.message.body + "\\n" + parsed.message.html_source;
+            const auto hosts = beckyas::extract_dbl_url_hosts(url_text, 20);
+            if (!hosts.empty()) {
+                const auto key = dbl_provider == 2
+                    ? read_spamhaus_dqs_key(ini) : std::string{};
+                dbl = beckyas::check_spamhaus_dbl(hosts, dbl_provider, key, 1500);
+                if (dbl.force_spam) {
+                    result.verdict = beckyas::Verdict::Spam;
+                    result.findings.push_back({"spamhaus.dbl.force_spam", 0,
+                        "Spamhaus DBLのブロック対象ドメインに一致"});
+                }
+                if (dbl.score > 0) {
+                    result.score = std::min(100, result.score + dbl.score);
+                    if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
+                    else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                        result.verdict = beckyas::Verdict::Review;
+                    result.findings.push_back({"spamhaus.dbl.abused_legitimate",
+                        dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
+                }
+            }
+        }
+        lock.lock();
+
+
+        test_log("INFO", std::string("spamhaus-dbl queried=") +
+            std::to_string(dbl.queried) +
+            " strict_hits=" + std::to_string(dbl.strict_hits) +
+            " abused_legitimate_hits=" + std::to_string(dbl.abused_legit_hits) +
+            " lookup_errors=" + std::to_string(dbl.lookup_errors) +
+            " timeout=" + (dbl.timed_out ? "yes" : "no") +
+            " score_added=" + std::to_string(dbl.score));
 
         // Detailed diagnostics intentionally contain classifier metadata only.
         // Never log sender, subject, headers, body, tokens, or raw message data.
