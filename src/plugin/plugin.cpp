@@ -768,7 +768,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
                         "Spamhaus DBLのブロック対象ドメインに一致"});
                 }
                 if (dbl.score > 0) {
-                    result.score = std::min(100, result.score + dbl.score);
+                    result.score = (std::min)(100, result.score + dbl.score);
                     if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
                     else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
                         result.verdict = beckyas::Verdict::Review;
