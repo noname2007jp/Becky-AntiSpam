@@ -3,6 +3,7 @@
 #include <windns.h>
 
 #include "spamhaus_dns.hpp"
+#include "sha256.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -93,7 +94,6 @@ SpamhausDblSummary check_spamhaus_dbl(
     if ((provider != 1 && provider != 2) || (provider == 2 && dqs_key.empty())) return summary;
 
     struct Pending {
-        std::string query;
         std::future<DblPolicyResult> future;
     };
     std::vector<Pending> pending;
@@ -103,8 +103,9 @@ SpamhausDblSummary check_spamhaus_dbl(
     for (std::size_t i = 0; i < count; ++i) {
         const auto query = make_spamhaus_dbl_query(hosts[i], provider, dqs_key);
         if (query.empty()) continue;
+        const auto cache_key = sha256_hex(query);
         DblPolicyResult cached;
-        if (cached_answer(query, cached)) {
+        if (cached_answer(cache_key, cached)) {
             ++summary.queried;
             if (cached.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
             else if (cached.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
@@ -122,11 +123,11 @@ SpamhausDblSummary check_spamhaus_dbl(
         auto promise = std::make_shared<std::promise<DblPolicyResult>>();
         auto future = promise->get_future();
         try {
-            std::thread([promise, query] {
+            std::thread([promise, query, cache_key] {
                 DblPolicyResult result;
                 try { result = query_dns(query); }
                 catch (...) { result = {DblDisposition::Error, 0}; }
-                cache_answer(query, result);
+                cache_answer(cache_key, result);
                 try { promise->set_value(result); } catch (...) {}
                 g_active_workers.fetch_sub(1);
             }).detach();
@@ -135,7 +136,7 @@ SpamhausDblSummary check_spamhaus_dbl(
             ++summary.lookup_errors;
             continue;
         }
-        pending.push_back({query, std::move(future)});
+        pending.push_back({std::move(future)});
         ++summary.queried;
     }
 
