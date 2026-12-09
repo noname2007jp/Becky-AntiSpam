@@ -65,13 +65,14 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     # Becky! is a 32-bit application; its plugin must remain Win32/x86.
     add_library(becky_antispam_plugin SHARED
         src/plugin/plugin.cpp
+        src/plugin/spamhaus_dns.cpp
         src/plugin/settings_dialog.cpp
         src/plugin/BeckyAntiSpam.def
     )
     target_include_directories(becky_antispam_plugin PRIVATE
         src/engine src/parser src/storage src/pipeline src/crypto
     )
-    target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32 crypt32)
+    target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32 crypt32 dnsapi)
     set_target_properties(becky_antispam_plugin PROPERTIES
         PREFIX ""
         OUTPUT_NAME "BeckyAntiSpam"
