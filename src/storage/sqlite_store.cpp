@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <filesystem>
+#include <initializer_list>
 #include <exception>
 #include <limits>
 #include <string>
@@ -69,6 +71,35 @@ bool begin(sqlite3* db, std::string* error) {
     return exec(db, "BEGIN IMMEDIATE", error);
 }
 void rollback(sqlite3* db) { sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr); }
+
+bool has_required_columns(sqlite3* db, const char* table,
+                          std::initializer_list<const char*> required,
+                          std::string* error) {
+    const std::string sql = std::string("PRAGMA table_info(") + table + ")";
+    Statement columns(db, sql.c_str());
+    if (!columns.ok()) {
+        set_error(db, error, "データベース構造を確認できません");
+        return false;
+    }
+    std::unordered_set<std::string> found;
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(columns.get())) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(sqlite3_column_text(columns.get(), 1));
+        if (name) found.emplace(name);
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db, error, "データベース構造を読み込めません");
+        return false;
+    }
+    for (const auto* name : required) {
+        if (found.find(name) == found.end()) {
+            if (error) *error = std::string("データベースの必須カラムがありません: ") +
+                table + "." + name;
+            return false;
+        }
+    }
+    return true;
+}
 
 } // namespace
 
@@ -141,8 +172,11 @@ bool SqliteStore::open(std::string* error) {
         }
         schema_version = sqlite3_column_int(version.get(), 0);
     }
-    if (schema_version > 2) {
-        if (error) *error = "未対応のデータベーススキーマです";
+    // Newer schema versions may add independent tables/columns. Accept a
+    // forward-version DB when the stable core tables still expose the columns
+    // this build requires. Never downgrade or rewrite user_version.
+    if (schema_version < 0) {
+        if (error) *error = "データベースのスキーマバージョンが不正です";
         close();
         return false;
     }
@@ -161,6 +195,43 @@ bool SqliteStore::open(std::string* error) {
             close();
             return false;
         }
+    }
+
+    // Keep classifier snapshots alongside ground-truth labels. Existing schema-v7
+    // databases may already have a richer version of this table; IF NOT EXISTS
+    // preserves it and this implementation writes only the stable core columns.
+    if (!exec(db_,
+        "CREATE TABLE IF NOT EXISTS evaluation_results ("
+        " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
+        " actual_label INTEGER CHECK(actual_label IN (0,1)),"
+        " predicted_verdict INTEGER NOT NULL CHECK(predicted_verdict IN (0,1,2)),"
+        " score INTEGER NOT NULL,"
+        " bayes_probability REAL NOT NULL,"
+        " ham_samples INTEGER NOT NULL DEFAULT 0,"
+        " spam_samples INTEGER NOT NULL DEFAULT 0,"
+        " predicted_utc INTEGER NOT NULL,"
+        " labeled_utc INTEGER,"
+        " comparison_score INTEGER NOT NULL DEFAULT 0,"
+        " comparison_verdict INTEGER,"
+        " diagnostic_case INTEGER NOT NULL DEFAULT 0,"
+        " comparison_v2_verdict INTEGER,"
+        " bayes_corr_probability REAL,"
+        " bayes_corr_evidence REAL,"
+        " bayes_corr_features INTEGER NOT NULL DEFAULT 0);",
+        error)) {
+        close();
+        return false;
+    }
+
+    if (!has_required_columns(db_, "meta", {"key", "value"}, error) ||
+        !has_required_columns(db_, "token_stats",
+            {"token", "spam_docs", "ham_docs", "last_seen_utc"}, error) ||
+        !has_required_columns(db_, "training_receipts",
+            {"message_hash", "label", "trained_utc"}, error) ||
+        !has_required_columns(db_, "evaluation_labels",
+            {"message_hash", "label", "labeled_utc"}, error)) {
+        close();
+        return false;
     }
     return true;
 }
@@ -363,6 +434,99 @@ bool SqliteStore::set_evaluation_label(const std::string& message_hash,
     sqlite3_bind_int64(label.get(), 3, now_utc());
     if (sqlite3_step(label.get()) != SQLITE_DONE) {
         set_error(db_, error, "評価ラベルを保存できません");
+        return false;
+    }
+    return true;
+}
+
+bool SqliteStore::record_evaluation_result(const std::string& message_hash,
+                                                bool actual_spam,
+                                                int predicted_verdict,
+                                                int score,
+                                                double bayes_probability,
+                                                std::size_t ham_samples,
+                                                std::size_t spam_samples,
+                                                std::string* error) {
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (!valid_hash(message_hash)) {
+        if (error) *error = "message_hashにはSHA-256の64桁16進数を指定してください";
+        return false;
+    }
+    if (predicted_verdict < 0 || predicted_verdict > 2 ||
+        !std::isfinite(bayes_probability) ||
+        bayes_probability < 0.0 || bayes_probability > 1.0) {
+        if (error) *error = "評価結果の判定値またはBayes確率が不正です";
+        return false;
+    }
+    if (!has_required_columns(db_, "evaluation_results",
+            {"message_hash", "actual_label", "predicted_verdict", "score",
+             "bayes_probability", "ham_samples", "spam_samples",
+             "predicted_utc", "labeled_utc"}, error)) {
+        return false;
+    }
+    if (!begin(db_, error)) return false;
+
+    const auto hash = normalize_hash(message_hash);
+    const auto timestamp = now_utc();
+    Statement label(db_,
+        "INSERT INTO evaluation_labels(message_hash,label,labeled_utc) VALUES(?1,?2,?3) "
+        "ON CONFLICT(message_hash) DO UPDATE SET "
+        "label=excluded.label,labeled_utc=excluded.labeled_utc");
+    if (!label.ok()) {
+        set_error(db_, error, "評価ラベルSQLを準備できません");
+        rollback(db_);
+        return false;
+    }
+    sqlite3_bind_text(label.get(), 1, hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(label.get(), 2, actual_spam ? 1 : 0);
+    sqlite3_bind_int64(label.get(), 3, timestamp);
+    if (sqlite3_step(label.get()) != SQLITE_DONE) {
+        set_error(db_, error, "評価ラベルを保存できません");
+        rollback(db_);
+        return false;
+    }
+
+    Statement result(db_,
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
+        "score,bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?8) "
+        "ON CONFLICT(message_hash) DO UPDATE SET "
+        "actual_label=excluded.actual_label,"
+        "predicted_verdict=excluded.predicted_verdict,"
+        "score=excluded.score,"
+        "bayes_probability=excluded.bayes_probability,"
+        "ham_samples=excluded.ham_samples,"
+        "spam_samples=excluded.spam_samples,"
+        "predicted_utc=excluded.predicted_utc,"
+        "labeled_utc=excluded.labeled_utc");
+    if (!result.ok()) {
+        set_error(db_, error, "評価結果SQLを準備できません");
+        rollback(db_);
+        return false;
+    }
+    sqlite3_bind_text(result.get(), 1, hash.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(result.get(), 2, actual_spam ? 1 : 0);
+    sqlite3_bind_int(result.get(), 3, predicted_verdict);
+    sqlite3_bind_int(result.get(), 4, score);
+    sqlite3_bind_double(result.get(), 5, bayes_probability);
+    sqlite3_bind_int64(result.get(), 6, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(ham_samples,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
+    sqlite3_bind_int64(result.get(), 7, static_cast<sqlite3_int64>(
+        std::min<std::size_t>(spam_samples,
+            static_cast<std::size_t>(std::numeric_limits<sqlite3_int64>::max()))));
+    sqlite3_bind_int64(result.get(), 8, timestamp);
+    if (sqlite3_step(result.get()) != SQLITE_DONE) {
+        set_error(db_, error, "評価結果を保存できません");
+        rollback(db_);
+        return false;
+    }
+
+    if (!exec(db_, "COMMIT", error)) {
+        rollback(db_);
         return false;
     }
     return true;

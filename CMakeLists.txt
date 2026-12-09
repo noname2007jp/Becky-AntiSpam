@@ -68,7 +68,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/plugin/BeckyAntiSpam.def
     )
     target_include_directories(becky_antispam_plugin PRIVATE
-        src/engine src/parser src/storage src/pipeline
+        src/engine src/parser src/storage src/pipeline src/crypto
     )
     target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32)
     set_target_properties(becky_antispam_plugin PROPERTIES
@@ -93,5 +93,11 @@ endif()
 
 add_executable(antispam_tests tests/engine_tests.cpp)
 target_link_libraries(antispam_tests PRIVATE antispam_engine antispam_storage antispam_pipeline)
+# The test suite uses assert() for checks; keep those checks active in Release CI.
+if(MSVC)
+    target_compile_options(antispam_tests PRIVATE /UNDEBUG)
+else()
+    target_compile_options(antispam_tests PRIVATE -UNDEBUG)
+endif()
 enable_testing()
 add_test(NAME antispam_engine_tests COMMAND antispam_tests)
