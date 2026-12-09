@@ -795,13 +795,15 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         const auto bayes_percent = static_cast<int>(
             result.bayes_probability * 100.0 + 0.5);
         const auto parsed_url_count = diagnostic_url_count(
-            parsed.message.subject + "\n" + parsed.message.headers + "\n" + parsed.message.body);
+            parsed.message.subject + "\n" + parsed.message.headers + "\n" +
+            parsed.message.body + "\n" + parsed.message.html_source);
         test_log("INFO", std::string("parse-metadata source_bytes=") +
             std::to_string(parsed.source_bytes) +
             " header_count=" + std::to_string(parsed.headers.size()) +
             " subject_bytes=" + std::to_string(parsed.message.subject.size()) +
             " classifier_header_bytes=" + std::to_string(parsed.message.headers.size()) +
             " body_bytes=" + std::to_string(parsed.message.body.size()) +
+            " html_source_bytes=" + std::to_string(parsed.message.html_source.size()) +
             " url_count=" + std::to_string(parsed_url_count) +
             " mime_parts=" + std::to_string(parsed.mime_parts) +
             " attachments=" + std::to_string(parsed.attachments.size()) +
