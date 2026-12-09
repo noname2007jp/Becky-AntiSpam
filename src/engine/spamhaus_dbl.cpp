@@ -71,7 +71,11 @@ std::string make_spamhaus_dbl_query(
     auto host = lower_ascii(hostname);
     if (!valid_hostname(host)) return {};
     if (provider == 1) return host + ".dbl.spamhaus.org";
-    if (provider == 2 && !dqs_key.empty()) return host + "." + dqs_key + ".dbl.dq.spamhaus.net";
+    if (provider == 2 && !dqs_key.empty() && dqs_key.size() <= 128 &&
+        std::all_of(dqs_key.begin(), dqs_key.end(), [](unsigned char c) {
+            return std::isalnum(c) || c == '-';
+        }))
+        return host + "." + dqs_key + ".dbl.dq.spamhaus.net";
     return {};
 }
 
