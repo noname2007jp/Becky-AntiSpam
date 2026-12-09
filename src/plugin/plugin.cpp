@@ -447,7 +447,9 @@ void evaluate_selected_messages(bool expected_spam) {
                     evaluation_model.ham_samples(), evaluation_model.spam_samples(),
                     result.bayes_correlation.probability,
                     result.bayes_correlation.evidence_log_odds,
-                    result.bayes_correlation.features, &error)) {
+                    result.bayes_correlation.features,
+                    result.comparison_score,
+                    static_cast<int>(result.comparison_verdict), &error)) {
                 ++failed;
                 operational_log("WARN", std::string("evaluation result save failed label=") + expected + ": " + error);
                 continue;
@@ -496,6 +498,10 @@ void evaluate_selected_messages(bool expected_spam) {
                 " bayes_corr_evidence_log_odds=" +
                     std::to_string(result.bayes_correlation.evidence_log_odds) +
                 " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+                " comparison_score=" + std::to_string(result.comparison_score) +
+                " comparison_verdict=" + std::string(
+                    result.comparison_verdict == beckyas::Verdict::Spam ? "Spam" :
+                    result.comparison_verdict == beckyas::Verdict::Review ? "Review" : "Ham") +
                 " findings=" + std::to_string(result.findings.size()) +
                 " training=unchanged");
         }
@@ -824,6 +830,10 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             " bayes_corr_evidence_log_odds=" +
                 std::to_string(result.bayes_correlation.evidence_log_odds) +
             " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
+            " comparison_score=" + std::to_string(result.comparison_score) +
+            " comparison_verdict=" + std::string(
+                result.comparison_verdict == beckyas::Verdict::Spam ? "Spam" :
+                result.comparison_verdict == beckyas::Verdict::Review ? "Review" : "Ham") +
             " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
             " ham_samples=" + std::to_string(model.ham_samples()) +
             " spam_samples=" + std::to_string(model.spam_samples()) +

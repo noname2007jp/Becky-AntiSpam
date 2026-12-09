@@ -302,6 +302,10 @@ int main() {
     assert(correlated_result.score == static_cast<int>(
         std::lround(raw_correlated_probability * 40.0)));
     assert(correlated_result.verdict == Verdict::Review);
+    assert(correlated_result.comparison_score == static_cast<int>(
+        std::lround(correlation_shadow.probability * 40.0)));
+    assert(correlated_result.comparison_verdict == Verdict::Ham);
+    // Shadow candidate remains separate from the active production verdict.
 
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
@@ -388,7 +392,7 @@ int main() {
     assert(store.record_evaluation_result(corrected_hash, true, 1, 35, 0.62, 2, 1,
         0.58, 0.42, 5, &error));
     assert(store.record_evaluation_result(corrected_hash, false, 0, 12, 0.18, 2, 1,
-        0.22, -0.31, 3, &error));
+        0.22, -0.31, 3, 18, 0, &error));
 
     // The same labeled messages are scored by both probability estimators.
     // Lower Brier/log-loss values indicate better probabilistic predictions.
@@ -477,7 +481,8 @@ int main() {
     assert(sqlite3_column_int(evaluation_check, 1) == 0);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_prepare_v2(evaluation_db,
-        "SELECT bayes_corr_probability,bayes_corr_evidence,bayes_corr_features "
+        "SELECT bayes_corr_probability,bayes_corr_evidence,bayes_corr_features,"
+        "comparison_score,comparison_verdict "
         "FROM evaluation_results WHERE message_hash=?1",
         -1, &evaluation_check, nullptr) == SQLITE_OK);
     sqlite3_bind_text(evaluation_check, 1, std::string(64, 'c').c_str(), -1, SQLITE_TRANSIENT);
@@ -485,6 +490,8 @@ int main() {
     assert(std::abs(sqlite3_column_double(evaluation_check, 0) - 0.22) < 1e-12);
     assert(std::abs(sqlite3_column_double(evaluation_check, 1) - (-0.31)) < 1e-12);
     assert(sqlite3_column_int(evaluation_check, 2) == 3);
+    assert(sqlite3_column_int(evaluation_check, 3) == 18);
+    assert(sqlite3_column_int(evaluation_check, 4) == 0);
     sqlite3_finalize(evaluation_check);
     assert(sqlite3_close(evaluation_db) == SQLITE_OK);
 

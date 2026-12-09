@@ -107,6 +107,16 @@ public:
                                   double bayes_corr_evidence,
                                   std::size_t bayes_corr_features,
                                   std::string* error);
+    bool record_evaluation_result(const std::string& message_hash, bool actual_spam,
+                                  int predicted_verdict, int score,
+                                  double bayes_probability,
+                                  std::size_t ham_samples, std::size_t spam_samples,
+                                  double bayes_corr_probability,
+                                  double bayes_corr_evidence,
+                                  std::size_t bayes_corr_features,
+                                  int comparison_score,
+                                  int comparison_verdict,
+                                  std::string* error);
     bool record_evaluation_diagnostics(const std::string& message_hash,
                                        const EvaluationDiagnostics& diagnostics,
                                        std::string* error = nullptr);
