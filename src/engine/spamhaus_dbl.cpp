@@ -41,9 +41,6 @@ DblPolicyResult classify_spamhaus_dbl_answer(const std::string& ipv4) noexcept {
         ipv4 == "127.0.1.104" || ipv4 == "127.0.1.105" ||
         ipv4 == "127.0.1.106")
         return {DblDisposition::AddScore, 20};
-    if (ipv4 == "127.0.0.2" || ipv4 == "127.0.0.3" ||
-        ipv4 == "127.0.0.4" || ipv4 == "127.0.0.9")
-        return {DblDisposition::NotListed, 0};
     return {DblDisposition::Error, 0};
 }
 
