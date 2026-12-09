@@ -47,6 +47,20 @@ int main() {
            "sub.example.com.sample-key.dbl.dq.spamhaus.net");
     assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
+    // HTML links remain available even when the visible text has no URL.
+    MessageParser html_parser;
+    ParsedMail html_parsed;
+    std::string html_error;
+    const std::string html_message =
+        "Subject: HTML test\\r\\n"
+        "Content-Type: text/html; charset=UTF-8\\r\\n\\r\\n"
+        "<a href=\\"https://landing.example.test/path?token=1\\">click</a>";
+    assert(html_parser.parse(html_message, html_parsed, &html_error));
+    assert(html_parsed.message.body.find("click") != std::string::npos);
+    const auto html_hosts = extract_dbl_url_hosts(html_parsed.message.html_source);
+    assert(html_hosts.size() == 1);
+    assert(html_hosts[0] == "landing.example.test");
+
 
     std::string error;
 
