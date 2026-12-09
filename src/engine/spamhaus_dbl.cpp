@@ -48,8 +48,7 @@ DblPolicyResult classify_spamhaus_dbl_answer(const std::string& ipv4) noexcept {
 }
 
 std::vector<std::string> extract_dbl_url_hosts(const std::string& text, std::size_t max_hosts) {
-    static const std::regex url(R"((?:https?://|www\.)([^\s/<>\"'\)\]\}>]+))",
-    static const std::regex url(R"((?:https?://|www\.)([^\s/<>\"'\)\]\}>?#]+))",
+    static const std::regex url(R"((?:https?://|www\.)([^\s/<>\"'?#\)\]]+))", std::regex::icase);
     std::vector<std::string> hosts;
     if (max_hosts == 0) return hosts;
     std::unordered_set<std::string> seen;
