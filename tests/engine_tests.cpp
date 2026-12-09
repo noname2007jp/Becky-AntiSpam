@@ -1,4 +1,5 @@
 #include "antispam.hpp"
+#include "spamhaus_dbl.hpp"
 #include "sqlite_store.hpp"
 #include "message_parser.hpp"
 #include "sha256.hpp"
@@ -15,6 +16,38 @@
 using namespace beckyas;
 
 int main() {
+    // Spamhaus DBL answer policy: strict listings force Spam, abused-legitimate
+    // listings add score, and all other/error answers fail open.
+    for (const auto* answer : {"127.0.1.2", "127.0.1.4", "127.0.1.5", "127.0.1.6"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::ForceSpam);
+        assert(policy.score == 0);
+    }
+    for (const auto* answer : {"127.0.1.102", "127.0.1.103", "127.0.1.104",
+                               "127.0.1.105", "127.0.1.106"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::AddScore);
+        assert(policy.score == 20);
+    }
+    for (const auto* answer : {"127.0.1.255", "127.255.255.254", "192.0.2.1"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::Error);
+        assert(policy.score == 0);
+    }
+    const auto url_hosts = extract_dbl_url_hosts(
+        "https://Example.COM/path www.example.net, http://127.0.0.1/x "
+        "https://user@example.org:8443/a https://[2001:db8::1]/");
+    assert(url_hosts.size() == 3);
+    assert(url_hosts[0] == "example.com");
+    assert(url_hosts[1] == "example.net");
+    assert(url_hosts[2] == "example.org");
+    assert(make_spamhaus_dbl_query("sub.example.com", 1, "") ==
+           "sub.example.com.dbl.spamhaus.org");
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
+           "sub.example.com.sample-key.dbl.dq.spamhaus.net");
+    assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
+
     std::string error;
 
     // SHA-256 known-answer tests (FIPS 180-4).
