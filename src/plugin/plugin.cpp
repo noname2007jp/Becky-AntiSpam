@@ -740,6 +740,9 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             operational_log("ERROR", "filter analysis failed: " + error);
             return 0;
         }
+        const auto& model_snapshot = g_pipeline->model();
+        const auto ham_samples_snapshot = model_snapshot.ham_samples();
+        const auto spam_samples_snapshot = model_snapshot.spam_samples();
 
         const auto ini = g_data_dir / L"settings.ini";
         const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
@@ -789,7 +792,6 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         // Never log sender, subject, headers, body, tokens, or raw message data.
         const char* verdict_name = result.verdict == beckyas::Verdict::Spam ? "Spam" :
             result.verdict == beckyas::Verdict::Review ? "Review" : "Ham";
-        const auto& model = g_pipeline->model();
         const auto bayes_percent = static_cast<int>(
             result.bayes_probability * 100.0 + 0.5);
         const auto parsed_url_count = diagnostic_url_count(
@@ -826,8 +828,8 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
                 std::to_string(result.bayes_correlation.evidence_log_odds) +
             " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
             " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
-            " ham_samples=" + std::to_string(model.ham_samples()) +
-            " spam_samples=" + std::to_string(model.spam_samples()) +
+            " ham_samples=" + std::to_string(ham_samples_snapshot) +
+            " spam_samples=" + std::to_string(spam_samples_snapshot) +
             " findings=" + std::to_string(result.findings.size()));
         for (const auto& finding : result.findings) {
             test_log("INFO", std::string("finding rule=") + finding.rule +
