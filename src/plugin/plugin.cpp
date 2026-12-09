@@ -750,9 +750,14 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             const auto url_text = parsed.message.body + "\n" + parsed.message.html_source;
             const auto hosts = beckyas::extract_dbl_url_hosts(url_text, 20);
             if (!hosts.empty()) {
-                const auto key = dbl_provider == 2
+                auto key = dbl_provider == 2
                     ? read_spamhaus_dqs_key(ini) : std::string{};
-                dbl = beckyas::check_spamhaus_dbl(hosts, dbl_provider, key, 1500);
+                if (dbl_provider == 2 && key.empty()) {
+                    dbl.lookup_errors = 1; // Missing/invalid DPAPI key: fail open.
+                } else {
+                    dbl = beckyas::check_spamhaus_dbl(hosts, dbl_provider, key, 1500);
+                }
+                if (!key.empty()) SecureZeroMemory(key.data(), key.size());
                 if (dbl.force_spam) {
                     result.verdict = beckyas::Verdict::Spam;
                     result.findings.push_back({"spamhaus.dbl.force_spam", 0,
