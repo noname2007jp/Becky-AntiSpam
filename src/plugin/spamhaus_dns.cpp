@@ -27,6 +27,7 @@ std::mutex g_cache_mutex;
 std::unordered_map<std::string, CachedAnswer> g_cache;
 std::atomic<unsigned int> g_active_workers{0};
 std::mutex g_lifecycle_mutex;
+std::mutex g_worker_wait_mutex;
 std::condition_variable g_workers_cv;
 bool g_shutting_down = false;
 constexpr unsigned int kMaxWorkers = 4;
@@ -36,7 +37,7 @@ DblPolicyResult query_dns(const std::string& query_name) {
     PDNS_RECORD records = nullptr;
     const DNS_STATUS status = DnsQuery_A(query_name.c_str(), DNS_TYPE_A,
         DNS_QUERY_STANDARD | DNS_QUERY_TREAT_AS_FQDN, nullptr, &records, nullptr);
-    if (status == DNS_ERROR_RCODE_NAME_ERROR) {
+    if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS) {
         if (records) DnsRecordListFree(records, DnsFreeRecordList);
         return {DblDisposition::NotListed, 0};
     }
@@ -67,9 +68,9 @@ DblPolicyResult query_dns(const std::string& query_name) {
     return answer;
 }
 
-bool cached_answer(const std::string& query, DblPolicyResult& answer) {
+bool cached_answer(const std::string& cache_key, DblPolicyResult& answer) {
     std::lock_guard<std::mutex> lock(g_cache_mutex);
-    const auto it = g_cache.find(query);
+    const auto it = g_cache.find(cache_key);
     if (it == g_cache.end()) return false;
     if (it->second.expires <= Clock::now()) {
         g_cache.erase(it);
@@ -78,20 +79,36 @@ bool cached_answer(const std::string& query, DblPolicyResult& answer) {
     answer = it->second.policy;
     return true;
 }
-void cache_answer(const std::string& query, const DblPolicyResult& answer) {
+void cache_answer(const std::string& cache_key, const DblPolicyResult& answer) {
     const auto ttl = answer.disposition == DblDisposition::ForceSpam ||
                      answer.disposition == DblDisposition::AddScore
         ? std::chrono::minutes(30)
         : answer.disposition == DblDisposition::NotListed
             ? std::chrono::minutes(10) : std::chrono::seconds(30);
     std::lock_guard<std::mutex> lock(g_cache_mutex);
-    if (g_cache.size() >= kMaxCacheEntries && g_cache.find(query) == g_cache.end())
+    if (g_cache.size() >= kMaxCacheEntries && g_cache.find(cache_key) == g_cache.end())
         g_cache.erase(g_cache.begin());
-    g_cache[query] = {answer, Clock::now() + ttl};
+    g_cache[cache_key] = {answer, Clock::now() + ttl};
+}
+void worker_finished() {
+    {
+        std::lock_guard<std::mutex> lock(g_worker_wait_mutex);
+        g_active_workers.fetch_sub(1);
+    }
+    g_workers_cv.notify_all();
 }
 } // namespace
 
-void shutdown_spamhaus_dns() {\n    { std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex); g_shutting_down = true; }\n    std::unique_lock<std::mutex> wait_lock(g_cache_mutex);\n    g_workers_cv.wait(wait_lock, [] { return g_active_workers.load() == 0; });\n}\n\nSpamhausDblSummary check_spamhaus_dbl(
+void shutdown_spamhaus_dns() {
+    {
+        std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex);
+        g_shutting_down = true;
+    }
+    std::unique_lock<std::mutex> wait_lock(g_worker_wait_mutex);
+    g_workers_cv.wait(wait_lock, [] { return g_active_workers.load() == 0; });
+}
+
+SpamhausDblSummary check_spamhaus_dbl(
     const std::vector<std::string>& hosts, int provider,
     const std::string& dqs_key, unsigned int timeout_ms) {
     SpamhausDblSummary summary;
@@ -117,13 +134,22 @@ void shutdown_spamhaus_dns() {\n    { std::lock_guard<std::mutex> lifecycle(g_li
             continue;
         }
 
-        auto active = g_active_workers.load();
-        while (active < kMaxWorkers &&
-               !g_active_workers.compare_exchange_weak(active, active + 1)) {}
+        unsigned int active = 0;
+        {
+            std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex);
+            if (g_shutting_down) {
+                ++summary.lookup_errors;
+                continue;
+            }
+            active = g_active_workers.load();
+            while (active < kMaxWorkers &&
+                   !g_active_workers.compare_exchange_weak(active, active + 1)) {}
+        }
         if (active >= kMaxWorkers) {
             ++summary.lookup_errors;
             continue;
         }
+
         auto promise = std::make_shared<std::promise<DblPolicyResult>>();
         auto future = promise->get_future();
         try {
@@ -131,12 +157,12 @@ void shutdown_spamhaus_dns() {\n    { std::lock_guard<std::mutex> lifecycle(g_li
                 DblPolicyResult result;
                 try { result = query_dns(query); }
                 catch (...) { result = {DblDisposition::Error, 0}; }
-                cache_answer(cache_key, result);
+                try { cache_answer(cache_key, result); } catch (...) {}
                 try { promise->set_value(result); } catch (...) {}
-                g_active_workers.fetch_sub(1);\n                g_workers_cv.notify_all();
+                worker_finished();
             }).detach();
         } catch (...) {
-            g_active_workers.fetch_sub(1);
+            worker_finished();
             ++summary.lookup_errors;
             continue;
         }
@@ -148,7 +174,7 @@ void shutdown_spamhaus_dns() {\n    { std::lock_guard<std::mutex> lifecycle(g_li
         if (item.future.wait_until(deadline) != std::future_status::ready) {
             summary.timed_out = true;
             ++summary.lookup_errors;
-            continue; // Detached worker is bounded by the global worker limit.
+            continue; // Worker remains bounded and is drained by shutdown_spamhaus_dns().
         }
         const auto answer = item.future.get();
         if (answer.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
