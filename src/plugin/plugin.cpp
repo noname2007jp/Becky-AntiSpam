@@ -637,6 +637,7 @@ int WINAPI BKC_OnStart() {
     return 0;
 }
 int WINAPI BKC_OnExit() {
+    beckyas::shutdown_spamhaus_dns();
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
         operational_log("INFO", "shutdown");
