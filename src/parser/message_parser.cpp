@@ -313,7 +313,11 @@ void parse_entity(const std::string& entity, std::size_t depth, MimeContext& ctx
                        ctx.decoded_text_bytes, ctx.output.body_truncated);
         if (ctx.html_source.size() < ctx.limits.max_decoded_text_bytes) {
             const auto remaining = ctx.limits.max_decoded_text_bytes - ctx.html_source.size();
-            ctx.html_source.append(decoded.data(), std::min(remaining, decoded.size()));
+            const auto copied = std::min(remaining, decoded.size());
+            ctx.html_source.append(decoded.data(), copied);
+            if (copied < decoded.size()) ctx.output.body_truncated = true;
+        } else if (!decoded.empty()) {
+            ctx.output.body_truncated = true;
         }
     }
     else if (media_type == "text/plain" || media_type.empty()) append_bounded(ctx.plain, decoded, ctx.limits.max_decoded_text_bytes, ctx.decoded_text_bytes, ctx.output.body_truncated);
