@@ -1,0 +1,30 @@
+#pragma once
+
+#include "spamhaus_dbl.hpp"
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace beckyas {
+
+struct SpamhausDblSummary {
+    std::size_t queried = 0;
+    std::size_t strict_hits = 0;
+    std::size_t abused_legit_hits = 0;
+    std::size_t lookup_errors = 0;
+    bool timed_out = false;
+    bool force_spam = false;
+    int score = 0;
+};
+
+// Windows DNS API implementation. Lookups are concurrent, bounded, cached,
+// and fail open on resolver errors/timeouts. Only the first four unique hosts
+// are queried per message.
+SpamhausDblSummary check_spamhaus_dbl(
+    const std::vector<std::string>& hosts,
+    int provider,
+    const std::string& dqs_key,
+    unsigned int timeout_ms = 1500);
+
+} // namespace beckyas
