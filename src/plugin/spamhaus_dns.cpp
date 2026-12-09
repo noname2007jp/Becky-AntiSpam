@@ -1,0 +1,158 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <windns.h>
+
+#include "spamhaus_dns.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+
+namespace beckyas {
+namespace {
+using Clock = std::chrono::steady_clock;
+struct CachedAnswer {
+    DblPolicyResult policy;
+    Clock::time_point expires;
+};
+std::mutex g_cache_mutex;
+std::unordered_map<std::string, CachedAnswer> g_cache;
+std::atomic<unsigned int> g_active_workers{0};
+constexpr unsigned int kMaxWorkers = 4;
+constexpr std::size_t kMaxCacheEntries = 512;
+
+DblPolicyResult query_dns(const std::string& query_name) {
+    PDNS_RECORD records = nullptr;
+    const DNS_STATUS status = DnsQuery_A(query_name.c_str(), DNS_TYPE_A,
+        DNS_QUERY_STANDARD, nullptr, &records, nullptr);
+    if (status == DNS_ERROR_RCODE_NAME_ERROR) {
+        if (records) DnsRecordListFree(records, DnsFreeRecordList);
+        return {DblDisposition::NotListed, 0};
+    }
+    if (status != ERROR_SUCCESS) {
+        if (records) DnsRecordListFree(records, DnsFreeRecordList);
+        return {DblDisposition::Error, 0};
+    }
+
+    DblPolicyResult answer{DblDisposition::NotListed, 0};
+    for (auto* record = records; record; record = record->pNext) {
+        if (record->wType != DNS_TYPE_A) continue;
+        const auto address = record->Data.A.IpAddress;
+        const auto* octets = reinterpret_cast<const unsigned char*>(&address);
+        const std::string ipv4 = std::to_string(octets[0]) + "." +
+            std::to_string(octets[1]) + "." + std::to_string(octets[2]) + "." +
+            std::to_string(octets[3]);
+        const auto policy = classify_spamhaus_dbl_answer(ipv4);
+        if (policy.disposition == DblDisposition::ForceSpam) {
+            answer = policy;
+            break;
+        }
+        if (policy.disposition == DblDisposition::AddScore) answer = policy;
+        else if (policy.disposition == DblDisposition::Error &&
+                 answer.disposition == DblDisposition::NotListed)
+            answer = policy;
+    }
+    if (records) DnsRecordListFree(records, DnsFreeRecordList);
+    return answer;
+}
+
+bool cached_answer(const std::string& query, DblPolicyResult& answer) {
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    const auto it = g_cache.find(query);
+    if (it == g_cache.end()) return false;
+    if (it->second.expires <= Clock::now()) {
+        g_cache.erase(it);
+        return false;
+    }
+    answer = it->second.policy;
+    return true;
+}
+void cache_answer(const std::string& query, const DblPolicyResult& answer) {
+    const auto ttl = answer.disposition == DblDisposition::ForceSpam ||
+                     answer.disposition == DblDisposition::AddScore
+        ? std::chrono::minutes(30)
+        : answer.disposition == DblDisposition::NotListed
+            ? std::chrono::minutes(10) : std::chrono::seconds(30);
+    std::lock_guard<std::mutex> lock(g_cache_mutex);
+    if (g_cache.size() >= kMaxCacheEntries && g_cache.find(query) == g_cache.end())
+        g_cache.erase(g_cache.begin());
+    g_cache[query] = {answer, Clock::now() + ttl};
+}
+} // namespace
+
+SpamhausDblSummary check_spamhaus_dbl(
+    const std::vector<std::string>& hosts, int provider,
+    const std::string& dqs_key, unsigned int timeout_ms) {
+    SpamhausDblSummary summary;
+    if ((provider != 1 && provider != 2) || (provider == 2 && dqs_key.empty())) return summary;
+
+    struct Pending {
+        std::string query;
+        std::future<DblPolicyResult> future;
+    };
+    std::vector<Pending> pending;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    const auto count = std::min<std::size_t>(hosts.size(), kMaxWorkers);
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto query = make_spamhaus_dbl_query(hosts[i], provider, dqs_key);
+        if (query.empty()) continue;
+        DblPolicyResult cached;
+        if (cached_answer(query, cached)) {
+            ++summary.queried;
+            if (cached.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
+            else if (cached.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
+            else if (cached.disposition == DblDisposition::Error) ++summary.lookup_errors;
+            continue;
+        }
+
+        auto active = g_active_workers.load();
+        while (active < kMaxWorkers &&
+               !g_active_workers.compare_exchange_weak(active, active + 1)) {}
+        if (active >= kMaxWorkers) {
+            ++summary.lookup_errors;
+            continue;
+        }
+        auto promise = std::make_shared<std::promise<DblPolicyResult>>();
+        auto future = promise->get_future();
+        try {
+            std::thread([promise, query] {
+                DblPolicyResult result;
+                try { result = query_dns(query); }
+                catch (...) { result = {DblDisposition::Error, 0}; }
+                cache_answer(query, result);
+                try { promise->set_value(result); } catch (...) {}
+                g_active_workers.fetch_sub(1);
+            }).detach();
+        } catch (...) {
+            g_active_workers.fetch_sub(1);
+            ++summary.lookup_errors;
+            continue;
+        }
+        pending.push_back({query, std::move(future)});
+        ++summary.queried;
+    }
+
+    for (auto& item : pending) {
+        if (item.future.wait_until(deadline) != std::future_status::ready) {
+            summary.timed_out = true;
+            ++summary.lookup_errors;
+            continue; // Detached worker is bounded by the global worker limit.
+        }
+        const auto answer = item.future.get();
+        if (answer.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
+        else if (answer.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
+        else if (answer.disposition == DblDisposition::Error) ++summary.lookup_errors;
+    }
+
+    summary.force_spam = summary.strict_hits > 0;
+    summary.score = static_cast<int>(std::min<std::size_t>(summary.abused_legit_hits, 2)) * 20;
+    return summary;
+}
+
+} // namespace beckyas
