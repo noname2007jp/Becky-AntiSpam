@@ -153,7 +153,7 @@ std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
     if (output.cbData >= sizeof(wchar_t) && output.cbData % sizeof(wchar_t) == 0) {
         plain.assign(reinterpret_cast<const wchar_t*>(output.pbData),
                      output.cbData / sizeof(wchar_t));
-        while (!plain.empty() && plain.back() == L'\\0') plain.pop_back();
+        while (!plain.empty() && plain.back() == L'\0') plain.pop_back();
     }
     SecureZeroMemory(output.pbData, output.cbData);
     LocalFree(output.pbData);
@@ -161,7 +161,7 @@ std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
     const int needed = WideCharToMultiByte(CP_UTF8, 0, plain.data(),
         static_cast<int>(plain.size()), nullptr, 0, nullptr, nullptr);
     if (needed <= 0) return {};
-    std::string result(static_cast<std::size_t>(needed), '\\0');
+    std::string result(static_cast<std::size_t>(needed), '\0');
     if (WideCharToMultiByte(CP_UTF8, 0, plain.data(),
         static_cast<int>(plain.size()), result.data(), needed, nullptr, nullptr) <= 0)
         return {};
