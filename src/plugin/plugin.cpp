@@ -747,7 +747,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
 
         beckyas::SpamhausDblSummary dbl;
         if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
-            const auto url_text = parsed.message.body + "\\n" + parsed.message.html_source;
+            const auto url_text = parsed.message.body + "\n" + parsed.message.html_source;
             const auto hosts = beckyas::extract_dbl_url_hosts(url_text, 20);
             if (!hosts.empty()) {
                 const auto key = dbl_provider == 2
