@@ -29,7 +29,7 @@ int main() {
         assert(policy.disposition == DblDisposition::AddScore);
         assert(policy.score == 20);
     }
-    for (const auto* answer : {"127.0.1.255", "127.255.255.254", "192.0.2.1"}) {
+    for (const auto* answer : {"127.0.1.255", "127.255.255.254", "127.0.0.2", "192.0.2.1"}) {
         const auto policy = classify_spamhaus_dbl_answer(answer);
         assert(policy.disposition == DblDisposition::Error);
         assert(policy.score == 0);
