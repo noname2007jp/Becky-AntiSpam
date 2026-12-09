@@ -41,10 +41,22 @@ struct Finding {
 
 enum class Verdict { Ham, Review, Spam };
 
+// Experimental correlation-adjusted Bayes estimate. Diagnostic only: it must
+// never affect the active verdict or score until separately validated.
+struct BayesCorrelationDiagnostics {
+    double probability = 0.0;
+    double log_odds = 0.0;
+    double evidence_log_odds = 0.0;
+    double adjustment_scale = 0.0;
+    std::size_t features = 0;
+    std::size_t vocabulary_features = 0;
+};
+
 struct Result {
     Verdict verdict = Verdict::Ham;
     int score = 0;
     double bayes_probability = 0.0;
+    BayesCorrelationDiagnostics bayes_correlation;
     // Privacy-safe diagnostics: booleans/counts only; never retain matched text or domains.
     std::size_t brand_rules_checked = 0;
     bool brand_rule_matched = false;
@@ -62,9 +74,11 @@ public:
     explicit BayesianModel(std::size_t max_vocabulary = 50000);
     void train(const std::string& text, bool spam);
     double spam_probability(const std::string& text) const;
+    BayesCorrelationDiagnostics compare_correlation_adjusted(const std::string& text) const;
     std::size_t spam_samples() const noexcept { return spam_samples_; }
     std::size_t ham_samples() const noexcept { return ham_samples_; }
     std::size_t vocabulary_size() const noexcept { return words_.size(); }
+    std::size_t known_token_count(const std::vector<std::string>& tokens) const;
     std::size_t max_vocabulary() const noexcept { return max_vocabulary_; }
     struct TokenCount { std::string token; std::size_t spam_docs = 0; std::size_t ham_docs = 0; };
     void restore(std::size_t spam_samples, std::size_t ham_samples,

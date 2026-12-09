@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <filesystem>
 #include <iostream>
+#include <sqlite3.h>
 
 using namespace beckyas;
 
@@ -87,7 +89,7 @@ int main() {
 
     Settings brand_settings;
     brand_settings.brand_rules.push_back({
-        {"American Express", "AmericanExpress", "アメックス"},
+        {"American Express", "AmericanExpress", "アメックス", "AE ID"},
         {"americanexpress.com"}
     });
     Filter brand_filter(brand_settings);
@@ -202,6 +204,57 @@ int main() {
     assert(model.spam_probability("無料 賞金 当選") >
            model.spam_probability("会議 議事録"));
 
+    // Unknown tokens must not become Spam evidence solely because Ham has
+    // more training samples than Spam. Their contribution is neutral.
+    BayesianModel imbalanced;
+    for (int i = 0; i < 20; ++i) imbalanced.train("knownhamtoken", false);
+    for (int i = 0; i < 2; ++i) imbalanced.train("knownspamtoken", true);
+    const double prior_probability = imbalanced.spam_probability("");
+    const double unknown_probability = imbalanced.spam_probability(
+        "unseenalpha unseenbeta unseengamma unseendelta unseenepsilon");
+    assert(std::abs(unknown_probability - prior_probability) < 1e-12);
+    assert(unknown_probability < 0.2);
+    assert(imbalanced.spam_probability("knownspamtoken") >
+           imbalanced.spam_probability("knownhamtoken"));
+
+    // Correlation-adjusted shadow scoring must dampen overconfident evidence
+    // from overlapping/related features while leaving the active Bayes result
+    // and verdict untouched.
+    BayesianModel correlated;
+    for (int i = 0; i < 45; ++i)
+        correlated.train("spamfeaturea spamfeatureb spamfeaturec", true);
+    for (int i = 0; i < 799; ++i)
+        correlated.train("hamfeature", false);
+    const std::string correlated_spam_text =
+        "spamfeaturea spamfeatureb spamfeaturec";
+    const double raw_correlated_probability =
+        correlated.spam_probability(correlated_spam_text);
+    const auto correlation_shadow =
+        correlated.compare_correlation_adjusted(correlated_spam_text);
+    assert(raw_correlated_probability > 0.99);
+    assert(correlation_shadow.features == 3);
+    assert(correlation_shadow.vocabulary_features == correlated.vocabulary_size());
+    assert(correlation_shadow.adjustment_scale > 0.0);
+    assert(correlation_shadow.probability > correlated.spam_probability(""));
+    assert(correlation_shadow.probability < 0.60);
+
+    const auto unknown_shadow =
+        correlated.compare_correlation_adjusted("unknownalpha unknownbeta");
+    assert(unknown_shadow.features == 0);
+    assert(std::abs(unknown_shadow.probability -
+        correlated.spam_probability("")) < 1e-12);
+
+    Message correlated_message;
+    correlated_message.subject = correlated_spam_text;
+    const auto correlated_result = Filter().classify(correlated_message, &correlated);
+    assert(std::abs(correlated_result.bayes_probability -
+        raw_correlated_probability) < 1e-12);
+    assert(std::abs(correlated_result.bayes_correlation.probability -
+        correlation_shadow.probability) < 1e-12);
+    assert(correlated_result.score == static_cast<int>(
+        std::lround(raw_correlated_probability * 40.0)));
+    assert(correlated_result.verdict == Verdict::Review);
+
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
     bounded.train("delta epsilon zeta", false);
@@ -225,6 +278,27 @@ int main() {
     std::filesystem::remove(db_path + "-wal");
     std::filesystem::remove(db_path + "-shm");
     std::filesystem::remove(backup_path);
+
+    // Simulate an existing schema-v7 database created before shadow metrics
+    // were added. Opening it must add the new columns without discarding rows.
+    sqlite3* legacy_db = nullptr;
+    assert(sqlite3_open(db_path.c_str(), &legacy_db) == SQLITE_OK);
+    assert(sqlite3_exec(legacy_db,
+        "CREATE TABLE evaluation_results ("
+        "message_hash TEXT PRIMARY KEY, actual_label INTEGER, "
+        "predicted_verdict INTEGER NOT NULL, score INTEGER NOT NULL, "
+        "bayes_probability REAL NOT NULL, ham_samples INTEGER NOT NULL DEFAULT 0, "
+        "spam_samples INTEGER NOT NULL DEFAULT 0, predicted_utc INTEGER NOT NULL, "
+        "labeled_utc INTEGER); "
+        "CREATE TABLE evaluation_labels (message_hash TEXT PRIMARY KEY, "
+        "label INTEGER NOT NULL, labeled_utc INTEGER NOT NULL); "
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,score,"
+        "bayes_probability,ham_samples,spam_samples,predicted_utc,labeled_utc) "
+        "VALUES('dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',"
+        "0,0,0,0.5,2,1,1,1); "
+        "PRAGMA user_version=7;",
+        nullptr, nullptr, nullptr) == SQLITE_OK);
+    assert(sqlite3_close(legacy_db) == SQLITE_OK);
 
     SqliteStore store(db_path);
     assert(store.open(&error));
@@ -252,11 +326,119 @@ int main() {
     assert(stats.training_receipts == 3);
     assert(stats.vocabulary_size >= 5);
 
+    // Ground-truth evaluation labels are stored separately from training.
+    assert(store.set_evaluation_label(spam_hash, true, &error));
+    assert(store.set_evaluation_label(ham_hash, false, &error));
+    // Re-labeling the same message updates its evaluation label, not training.
+    assert(store.set_evaluation_label(corrected_hash, true, &error));
+    assert(store.set_evaluation_label(corrected_hash, false, &error));
+
+    // The evaluation snapshot and ground-truth label are persisted together.
+    // Re-evaluating the same message updates its prediction and actual label.
+    assert(store.record_evaluation_result(spam_hash, true, 2, 72, 0.98, 2, 1,
+        0.91, 1.25, 8, &error));
+    assert(store.record_evaluation_result(corrected_hash, true, 1, 35, 0.62, 2, 1,
+        0.58, 0.42, 5, &error));
+    assert(store.record_evaluation_result(corrected_hash, false, 0, 12, 0.18, 2, 1,
+        0.22, -0.31, 3, &error));
+
+    // The same labeled messages are scored by both probability estimators.
+    // Lower Brier/log-loss values indicate better probabilistic predictions.
+    BayesProbabilityMetrics probability_metrics;
+    assert(store.get_bayes_probability_metrics(probability_metrics, &error));
+    assert(probability_metrics.samples == 2);
+    assert(probability_metrics.spam_samples == 1);
+    assert(probability_metrics.ham_samples == 1);
+    const double expected_current_brier = (0.02 * 0.02 + 0.18 * 0.18) / 2.0;
+    const double expected_corr_brier = (0.09 * 0.09 + 0.22 * 0.22) / 2.0;
+    assert(std::abs(probability_metrics.current_brier_score - expected_current_brier) < 1e-12);
+    assert(std::abs(probability_metrics.correlation_brier_score - expected_corr_brier) < 1e-12);
+    const double expected_current_log_loss = (-std::log(0.98) - std::log(0.82)) / 2.0;
+    const double expected_corr_log_loss = (-std::log(0.91) - std::log(0.78)) / 2.0;
+    assert(std::abs(probability_metrics.current_log_loss - expected_current_log_loss) < 1e-12);
+    assert(std::abs(probability_metrics.correlation_log_loss - expected_corr_log_loss) < 1e-12);
+
+    const std::string false_positive_hash = ham_hash;
+    assert(store.record_evaluation_result(false_positive_hash, false, 2, 85, 0.97, 2, 1,
+        0.70, 1.5, 4, &error));
+    EvaluationDiagnostics false_positive_diagnostics;
+    false_positive_diagnostics.token_count = 10;
+    false_positive_diagnostics.known_token_count = 2;
+    false_positive_diagnostics.ascii_tokens = 6;
+    false_positive_diagnostics.non_ascii_tokens = 4;
+    false_positive_diagnostics.findings.push_back(
+        {"brand.domain_mismatch", 30, "diagnostic fixture"});
+    assert(store.record_evaluation_diagnostics(false_positive_hash,
+        false_positive_diagnostics, &error));
+    EvaluationAnalysis evaluation_analysis;
+    assert(store.get_evaluation_analysis(evaluation_analysis, &error));
+    assert(evaluation_analysis.false_positive_spam == 1);
+    assert(evaluation_analysis.false_positive_avg_bayes > 0.96);
+    assert(evaluation_analysis.false_positive_extreme_bayes == 1);
+    assert(evaluation_analysis.false_positive_shadow_reduced == 1);
+    // Paired averages must use only false-positive rows with a shadow value.
+    assert(evaluation_analysis.false_positive_shadow_paired_samples == 1);
+    assert(std::abs(evaluation_analysis.false_positive_paired_avg_bayes - 0.97) < 1e-12);
+    assert(std::abs(evaluation_analysis.false_positive_paired_avg_shadow - 0.70) < 1e-12);
+    assert(std::abs(evaluation_analysis.false_positive_avg_unknown_ratio - 0.8) < 1e-12);
+    assert(!evaluation_analysis.false_positive_rules.empty());
+    assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
+    assert(evaluation_analysis.false_positive_rules[0].false_positive_spam_hits == 1);
+
+    StoreStats after_labels;
+    assert(store.get_stats(after_labels, &error));
+    assert(after_labels.spam_samples == stats.spam_samples);
+    assert(after_labels.ham_samples == stats.ham_samples);
+    assert(after_labels.training_receipts == stats.training_receipts);
+
     std::string integrity;
     assert(store.integrity_check(integrity, &error));
     assert(integrity == "ok");
     assert(store.backup_to(backup_path, &error));
     store.close();
+
+    sqlite3* evaluation_db = nullptr;
+    assert(sqlite3_open_v2(db_path.c_str(), &evaluation_db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* evaluation_check = nullptr;
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT count(*), sum(CASE WHEN label=1 THEN 1 ELSE 0 END), "
+        "sum(CASE WHEN label=0 THEN 1 ELSE 0 END) FROM evaluation_labels",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    // The legacy fixture inserts a row into evaluation_results only, not evaluation_labels.
+    assert(sqlite3_column_int(evaluation_check, 0) == 3);
+    assert(sqlite3_column_int(evaluation_check, 1) == 1);
+    assert(sqlite3_column_int(evaluation_check, 2) == 2);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT count(*), sum(CASE WHEN actual_label=1 THEN 1 ELSE 0 END), "
+        "sum(CASE WHEN actual_label=0 THEN 1 ELSE 0 END) FROM evaluation_results",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    // Includes the legacy unlabeled snapshot plus three evaluated messages.
+    assert(sqlite3_column_int(evaluation_check, 0) == 4);
+    assert(sqlite3_column_int(evaluation_check, 1) == 1);
+    assert(sqlite3_column_int(evaluation_check, 2) == 3);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT predicted_verdict,actual_label FROM evaluation_results WHERE message_hash=?1",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    sqlite3_bind_text(evaluation_check, 1, std::string(64, 'c').c_str(), -1, SQLITE_TRANSIENT);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(evaluation_check, 0) == 0);
+    assert(sqlite3_column_int(evaluation_check, 1) == 0);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_prepare_v2(evaluation_db,
+        "SELECT bayes_corr_probability,bayes_corr_evidence,bayes_corr_features "
+        "FROM evaluation_results WHERE message_hash=?1",
+        -1, &evaluation_check, nullptr) == SQLITE_OK);
+    sqlite3_bind_text(evaluation_check, 1, std::string(64, 'c').c_str(), -1, SQLITE_TRANSIENT);
+    assert(sqlite3_step(evaluation_check) == SQLITE_ROW);
+    assert(std::abs(sqlite3_column_double(evaluation_check, 0) - 0.22) < 1e-12);
+    assert(std::abs(sqlite3_column_double(evaluation_check, 1) - (-0.31)) < 1e-12);
+    assert(sqlite3_column_int(evaluation_check, 2) == 3);
+    sqlite3_finalize(evaluation_check);
+    assert(sqlite3_close(evaluation_db) == SQLITE_OK);
 
     SqliteStore reopened(db_path);
     assert(reopened.open(&error));
@@ -273,6 +455,55 @@ int main() {
     std::filesystem::remove(db_path + "-shm");
     std::filesystem::remove(backup_path);
     std::filesystem::remove(db_path + ".precompact.bak");
+
+    // A newer application may add independent tables and advance user_version.
+    // This build must preserve that data while continuing to use stable core tables.
+    const auto forward_path = (temp / "becky_antispam_schema7.sqlite3").string();
+    std::filesystem::remove(forward_path);
+    std::filesystem::remove(forward_path + "-wal");
+    std::filesystem::remove(forward_path + "-shm");
+    {
+        SqliteStore seed(forward_path);
+        assert(seed.open(&error));
+        assert(seed.train_once(std::string(64, 'e'), "preserved ham sample", false, &error) ==
+               TrainStatus::Trained);
+        seed.close();
+    }
+    sqlite3* forward_db = nullptr;
+    assert(sqlite3_open(forward_path.c_str(), &forward_db) == SQLITE_OK);
+    char* forward_sql_error = nullptr;
+    const char* forward_sql =
+        "INSERT INTO evaluation_results(message_hash,actual_label,predicted_verdict,"
+        "score,bayes_probability,predicted_utc) "
+        "VALUES('dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd',NULL,1,0,0.0,0);"
+        "PRAGMA user_version=7;";
+    assert(sqlite3_exec(forward_db, forward_sql, nullptr, nullptr, &forward_sql_error) == SQLITE_OK);
+    sqlite3_free(forward_sql_error);
+    assert(sqlite3_close(forward_db) == SQLITE_OK);
+    {
+        SqliteStore forward_store(forward_path);
+        assert(forward_store.open(&error));
+        StoreStats forward_stats;
+        assert(forward_store.get_stats(forward_stats, &error));
+        assert(forward_stats.ham_samples == 1);
+        assert(forward_store.set_evaluation_label(std::string(64, 'f'), true, &error));
+        forward_store.close();
+    }
+    assert(sqlite3_open_v2(forward_path.c_str(), &forward_db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK);
+    sqlite3_stmt* forward_check = nullptr;
+    assert(sqlite3_prepare_v2(forward_db, "PRAGMA user_version", -1, &forward_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(forward_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(forward_check, 0) == 7);
+    sqlite3_finalize(forward_check);
+    assert(sqlite3_prepare_v2(forward_db, "SELECT count(*) FROM evaluation_results", -1,
+                              &forward_check, nullptr) == SQLITE_OK);
+    assert(sqlite3_step(forward_check) == SQLITE_ROW);
+    assert(sqlite3_column_int(forward_check, 0) == 1);
+    sqlite3_finalize(forward_check);
+    assert(sqlite3_close(forward_db) == SQLITE_OK);
+    std::filesystem::remove(forward_path);
+    std::filesystem::remove(forward_path + "-wal");
+    std::filesystem::remove(forward_path + "-shm");
 
     const auto capped_path = (temp / "becky_antispam_vocab_cap.sqlite3").string();
     std::filesystem::remove(capped_path);
@@ -328,8 +559,15 @@ int main() {
             "議事録と予定を共有します";
         ParsedMail pipeline_parsed;
         Result spam_result, ham_result;
+        StoreStats before_evaluation, after_evaluation;
+        assert(pipeline_store.get_stats(before_evaluation, &error));
         assert(pipeline.analyze(new_spam, pipeline_parsed, spam_result, &error));
         assert(pipeline.analyze(new_ham, pipeline_parsed, ham_result, &error));
+        assert(pipeline_store.get_stats(after_evaluation, &error));
+        // Manual evaluation must classify only; it must not add training samples.
+        assert(after_evaluation.ham_samples == before_evaluation.ham_samples);
+        assert(after_evaluation.spam_samples == before_evaluation.spam_samples);
+        assert(after_evaluation.training_receipts == before_evaluation.training_receipts);
         assert(spam_result.bayes_probability > ham_result.bayes_probability);
         assert(pipeline.train(new_spam, true, nullptr, &error) == TrainStatus::Trained);
         assert(pipeline.train(new_spam, true, nullptr, &error) == TrainStatus::Duplicate);
