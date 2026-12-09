@@ -47,6 +47,7 @@ int main() {
            "sub.example.com.sample-key.dbl.dq.spamhaus.net");
     assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "invalid.key").empty());
     // HTML links remain available even when the visible text has no URL.
     MessageParser html_parser;
     ParsedMail html_parsed;
