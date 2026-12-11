@@ -66,11 +66,20 @@ DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records) {
 
 VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT results) {
     auto* query = static_cast<DnsQueryContext*>(context);
-    if (!query || !results) return;
-    query->answer = classify_dns_response(results->QueryStatus, results->pQueryRecords);
-    if (results->pQueryRecords) {
-        DnsRecordListFree(results->pQueryRecords, DnsFreeRecordList);
-        results->pQueryRecords = nullptr;
+    if (!query) return;
+
+    // A completion callback must always release the waiter, including an
+    // unexpected null result pointer. The query context and event remain
+    // alive until this callback runs, even after the caller requested cancel.
+    if (!results) {
+        query->answer = {DblDisposition::Error, 0};
+    } else {
+        query->answer = classify_dns_response(
+            results->QueryStatus, results->pQueryRecords);
+        if (results->pQueryRecords) {
+            DnsRecordListFree(results->pQueryRecords, DnsFreeRecordList);
+            results->pQueryRecords = nullptr;
+        }
     }
     SetEvent(query->completed);
 }
