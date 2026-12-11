@@ -33,11 +33,16 @@ bool g_shutting_down = false;
 constexpr unsigned int kMaxWorkers = 4;
 constexpr std::size_t kMaxCacheEntries = 512;
 
-VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT) {
-    if (context) SetEvent(static_cast<HANDLE>(context));
-}
+struct DnsQueryContext {
+    HANDLE completed = nullptr;
+    DblPolicyResult answer{DblDisposition::Error, 0};
+};
 
-DblPolicyResult classify_dns_records(PDNS_RECORD records) {
+DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records) {
+    if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS)
+        return {DblDisposition::NotListed, 0};
+    if (status != ERROR_SUCCESS) return {DblDisposition::Error, 0};
+
     DblPolicyResult answer{DblDisposition::NotListed, 0};
     for (auto* record = records; record; record = record->pNext) {
         if (record->wType != DNS_TYPE_A) continue;
@@ -59,6 +64,17 @@ DblPolicyResult classify_dns_records(PDNS_RECORD records) {
     return answer;
 }
 
+VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT results) {
+    auto* query = static_cast<DnsQueryContext*>(context);
+    if (!query || !results) return;
+    query->answer = classify_dns_response(results->QueryStatus, results->pQueryRecords);
+    if (results->pQueryRecords) {
+        DnsRecordListFree(results->pQueryRecords, DnsFreeRecordList);
+        results->pQueryRecords = nullptr;
+    }
+    SetEvent(query->completed);
+}
+
 DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms) {
     const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
         query_name.c_str(), -1, nullptr, 0);
@@ -68,8 +84,9 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
         -1, wide_name.data(), wide_length))
         return {DblDisposition::Error, 0};
 
-    HANDLE completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!completed) return {DblDisposition::Error, 0};
+    DnsQueryContext query_context;
+    query_context.completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!query_context.completed) return {DblDisposition::Error, 0};
 
     DNS_QUERY_REQUEST request{};
     request.Version = DNS_QUERY_REQUEST_VERSION1;
@@ -77,7 +94,7 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
     request.QueryType = DNS_TYPE_A;
     request.QueryOptions = DNS_QUERY_STANDARD | DNS_QUERY_TREAT_AS_FQDN;
     request.pQueryCompletionCallback = dns_query_complete;
-    request.pQueryContext = completed;
+    request.pQueryContext = &query_context;
 
     DNS_QUERY_RESULT results{};
     results.Version = DNS_QUERY_RESULTS_VERSION1;
@@ -85,33 +102,29 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
     DNS_STATUS status = DnsQueryEx(&request, &results, &cancel);
 
     if (status == DNS_REQUEST_PENDING) {
-        const DWORD wait_status = WaitForSingleObject(completed, timeout_ms);
+        const DWORD wait_status = WaitForSingleObject(query_context.completed, timeout_ms);
         if (wait_status == WAIT_TIMEOUT || wait_status == WAIT_FAILED) {
             // Cancellation is asynchronous: keep request/result/cancel storage
             // alive until the completion callback has run.
             DnsCancelQuery(&cancel);
-            WaitForSingleObject(completed, INFINITE);
-            CloseHandle(completed);
+            WaitForSingleObject(query_context.completed, INFINITE);
+            CloseHandle(query_context.completed);
             return {DblDisposition::Error, 0};
         }
         if (wait_status != WAIT_OBJECT_0) {
             DnsCancelQuery(&cancel);
-            WaitForSingleObject(completed, INFINITE);
-            CloseHandle(completed);
+            WaitForSingleObject(query_context.completed, INFINITE);
+            CloseHandle(query_context.completed);
             return {DblDisposition::Error, 0};
         }
-        status = results.QueryStatus;
+        CloseHandle(query_context.completed);
+        return query_context.answer;
     }
 
-    DblPolicyResult answer{DblDisposition::Error, 0};
-    if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS) {
-        answer = {DblDisposition::NotListed, 0};
-    } else if (status == ERROR_SUCCESS) {
-        answer = classify_dns_records(results.pQueryRecords);
-    }
+    const auto answer = classify_dns_response(status, results.pQueryRecords);
     if (results.pQueryRecords)
         DnsRecordListFree(results.pQueryRecords, DnsFreeRecordList);
-    CloseHandle(completed);
+    CloseHandle(query_context.completed);
     return answer;
 }
 
