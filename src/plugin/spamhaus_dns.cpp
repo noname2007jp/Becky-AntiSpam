@@ -33,19 +33,11 @@ bool g_shutting_down = false;
 constexpr unsigned int kMaxWorkers = 4;
 constexpr std::size_t kMaxCacheEntries = 512;
 
-DblPolicyResult query_dns(const std::string& query_name) {
-    PDNS_RECORD records = nullptr;
-    const DNS_STATUS status = DnsQuery_A(query_name.c_str(), DNS_TYPE_A,
-        DNS_QUERY_STANDARD | DNS_QUERY_TREAT_AS_FQDN, nullptr, &records, nullptr);
-    if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS) {
-        if (records) DnsRecordListFree(records, DnsFreeRecordList);
-        return {DblDisposition::NotListed, 0};
-    }
-    if (status != ERROR_SUCCESS) {
-        if (records) DnsRecordListFree(records, DnsFreeRecordList);
-        return {DblDisposition::Error, 0};
-    }
+VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT) {
+    if (context) SetEvent(static_cast<HANDLE>(context));
+}
 
+DblPolicyResult classify_dns_records(PDNS_RECORD records) {
     DblPolicyResult answer{DblDisposition::NotListed, 0};
     for (auto* record = records; record; record = record->pNext) {
         if (record->wType != DNS_TYPE_A) continue;
@@ -64,7 +56,62 @@ DblPolicyResult query_dns(const std::string& query_name) {
                  answer.disposition == DblDisposition::NotListed)
             answer = policy;
     }
-    if (records) DnsRecordListFree(records, DnsFreeRecordList);
+    return answer;
+}
+
+DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms) {
+    const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+        query_name.c_str(), -1, nullptr, 0);
+    if (wide_length <= 0) return {DblDisposition::Error, 0};
+    std::wstring wide_name(static_cast<std::size_t>(wide_length), L'\\0');
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, query_name.c_str(),
+        -1, wide_name.data(), wide_length))
+        return {DblDisposition::Error, 0};
+
+    HANDLE completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!completed) return {DblDisposition::Error, 0};
+
+    DNS_QUERY_REQUEST request{};
+    request.Version = DNS_QUERY_REQUEST_VERSION1;
+    request.QueryName = wide_name.c_str();
+    request.QueryType = DNS_TYPE_A;
+    request.QueryOptions = DNS_QUERY_STANDARD | DNS_QUERY_TREAT_AS_FQDN;
+    request.pQueryCompletionCallback = dns_query_complete;
+    request.pQueryContext = completed;
+
+    DNS_QUERY_RESULT results{};
+    results.Version = DNS_QUERY_RESULTS_VERSION1;
+    DNS_QUERY_CANCEL cancel{};
+    DNS_STATUS status = DnsQueryEx(&request, &results, &cancel);
+
+    if (status == DNS_REQUEST_PENDING) {
+        const DWORD wait_status = WaitForSingleObject(completed, timeout_ms);
+        if (wait_status == WAIT_TIMEOUT || wait_status == WAIT_FAILED) {
+            // Cancellation is asynchronous: keep request/result/cancel storage
+            // alive until the completion callback has run.
+            DnsCancelQuery(&cancel);
+            WaitForSingleObject(completed, INFINITE);
+            CloseHandle(completed);
+            return {DblDisposition::Error, 0};
+        }
+        if (wait_status != WAIT_OBJECT_0) {
+            DnsCancelQuery(&cancel);
+            WaitForSingleObject(completed, INFINITE);
+            CloseHandle(completed);
+            return {DblDisposition::Error, 0};
+        }
+        status = results.QueryStatus;
+    }
+
+    DblPolicyResult answer{DblDisposition::Error, 0};
+    if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS) {
+        answer = {DblDisposition::NotListed, 0};
+    } else if (status == ERROR_SUCCESS) {
+        answer = classify_dns_records(results.pQueryRecords);
+    }
+    if (results.pQueryRecords)
+        DnsRecordListFree(results.pQueryRecords, DnsFreeRecordList);
+    CloseHandle(completed);
     return answer;
 }
 
@@ -156,7 +203,7 @@ SpamhausDblSummary check_spamhaus_dbl(
             future = promise->get_future();
             std::thread([promise, query, cache_key] {
                 DblPolicyResult result;
-                try { result = query_dns(query); }
+                try { result = query_dns(query, timeout_ms); }
                 catch (...) { result = {DblDisposition::Error, 0}; }
                 try { cache_answer(cache_key, result); } catch (...) {}
                 try { promise->set_value(result); } catch (...) {}
