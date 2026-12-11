@@ -79,7 +79,7 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
     const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
         query_name.c_str(), -1, nullptr, 0);
     if (wide_length <= 0) return {DblDisposition::Error, 0};
-    std::wstring wide_name(static_cast<std::size_t>(wide_length), L'\\0');
+    std::wstring wide_name(static_cast<std::size_t>(wide_length), L'\0');
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, query_name.c_str(),
         -1, wide_name.data(), wide_length))
         return {DblDisposition::Error, 0};
