@@ -588,21 +588,8 @@ void evaluate_selected_messages(bool expected_spam) {
             " failed=" + std::to_string(failed) +
             " training=unchanged");
 
-        const std::wstring expected_text = expected_spam ? L"迷惑メール" : L"正常メール";
-        const std::wstring summary =
-            expected_text + L"として評価ラベルを登録しました。\n\n" +
-            L"選択メール: " + std::to_wstring(selected) + L" 件\n" +
-            L"登録成功: " + std::to_wstring(labeled) + L" 件\n" +
-            L"登録失敗: " + std::to_wstring(failed) + L" 件\n\n" +
-            L"現在の判定結果（登録成功分）\n" +
-            L"正常 (Ham): " + std::to_wstring(predicted_ham) + L" 件\n" +
-            L"要確認 (Review): " + std::to_wstring(predicted_review) + L" 件\n" +
-            L"迷惑メール (Spam): " + std::to_wstring(predicted_spam) + L" 件\n\n" +
-            L"正解ラベルとの一致: " + std::to_wstring(matched) + L" 件\n" +
-            L"不一致または要確認: " + std::to_wstring(mismatched) + L" 件\n\n" +
-            L"※ 評価用ラベルのみを保存し、学習データは変更していません。";
-        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 評価",
-                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+        // Successful evaluation is recorded in the operational log above.
+        // Do not show a modal completion dialog for routine bulk labeling.
     } catch (...) {
         operational_log("ERROR", std::string("evaluation labeling callback failed label=") + expected);
         MessageBoxW(nullptr, L"評価ラベルの登録中に予期しないエラーが発生しました。",
