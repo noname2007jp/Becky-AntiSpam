@@ -214,7 +214,7 @@ SpamhausDblSummary check_spamhaus_dbl(
         try {
             auto promise = std::make_shared<std::promise<DblPolicyResult>>();
             future = promise->get_future();
-            std::thread([promise, query, cache_key] {
+            std::thread([promise, query, cache_key, timeout_ms] {
                 DblPolicyResult result;
                 try { result = query_dns(query, timeout_ms); }
                 catch (...) { result = {DblDisposition::Error, 0}; }
