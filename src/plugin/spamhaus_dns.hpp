@@ -19,8 +19,9 @@ struct SpamhausDblSummary {
 };
 
 // Windows DNS API implementation. Lookups are concurrent, bounded, cached,
-// and fail open on resolver errors/timeouts. Only the first four unique hosts
-// are queried per message.
+// and fail open on resolver errors/timeouts. Pending DNS requests are cancelled
+// at the per-query deadline and their completion callbacks are drained safely.
+// Only the first four unique hosts are queried per message.
 // Wait for outstanding resolver workers before the DLL is unloaded.
 void shutdown_spamhaus_dns();
 
