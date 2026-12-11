@@ -1,4 +1,5 @@
 #include "antispam.hpp"
+#include "spamhaus_dbl.hpp"
 #include "sqlite_store.hpp"
 #include "message_parser.hpp"
 #include "sha256.hpp"
@@ -15,6 +16,54 @@
 using namespace beckyas;
 
 int main() {
+    // Spamhaus DBL answer policy: strict listings force Spam, abused-legitimate
+    // listings add score, and all other/error answers fail open.
+    for (const auto* answer : {"127.0.1.2", "127.0.1.4", "127.0.1.5", "127.0.1.6"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::ForceSpam);
+        assert(policy.score == 0);
+    }
+    for (const auto* answer : {"127.0.1.102", "127.0.1.103", "127.0.1.104",
+                               "127.0.1.105", "127.0.1.106"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::AddScore);
+        assert(policy.score == 20);
+    }
+    for (const auto* answer : {"127.0.1.255", "127.255.255.254", "127.0.0.2", "192.0.2.1"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::Error);
+        assert(policy.score == 0);
+    }
+    const auto url_hosts = extract_dbl_url_hosts(
+        "https://Example.COM/path www.example.net, http://127.0.0.1/x "
+        "https://user@example.org:8443/a https://[2001:db8::1]/");
+    assert(url_hosts.size() == 3);
+    assert(url_hosts[0] == "example.com");
+    assert(url_hosts[1] == "example.net");
+    assert(url_hosts[2] == "example.org");
+    assert(make_spamhaus_dbl_query("sub.example.com", 1, "") ==
+           "sub.example.com.dbl.spamhaus.org");
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
+           "sub.example.com.sample-key.dbl.dq.spamhaus.net");
+    assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "invalid.key").empty());
+    // HTML links remain available even when the visible text has no URL.
+    MessageParser html_parser;
+    ParsedMail html_parsed;
+    std::string html_error;
+    const std::string html_message =
+        "Subject: HTML test\r\n"
+        "Content-Type: text/html; charset=UTF-8\r\n\r\n"
+        "<a href=\"https://landing.example.test/path?token=1\">click</a>";
+    assert(html_parser.parse(html_message, html_parsed, &html_error));
+    assert(html_parsed.message.body.find("click") != std::string::npos);
+    const auto html_hosts = extract_dbl_url_hosts(html_parsed.message.html_source);
+    assert(html_hosts.size() == 1);
+    assert(html_hosts[0] == "landing.example.test");
+    assert(html_hosts[0] == "landing.example.test");
+
+
     std::string error;
 
     // SHA-256 known-answer tests (FIPS 180-4).
@@ -575,6 +624,63 @@ int main() {
     std::filesystem::remove(pipeline_path);
     std::filesystem::remove(pipeline_path + "-wal");
     std::filesystem::remove(pipeline_path + "-shm");
+
+    // Header authentication results are only trusted when authserv-id matches
+    // the operator-configured receiving server identity.
+    const auto header_path = (temp / "becky_antispam_header_test.sqlite3").string();
+    std::filesystem::remove(header_path);
+    std::filesystem::remove(header_path + "-wal");
+    std::filesystem::remove(header_path + "-shm");
+    {
+        Settings header_settings;
+        header_settings.enable_header_analysis = true;
+        header_settings.enable_authentication_rules = true;
+        header_settings.enable_spf_check = true;
+        header_settings.enable_dkim_check = true;
+        header_settings.enable_dmarc_check = true;
+        header_settings.enable_identity_analysis = true;
+        header_settings.trusted_authserv_id = "mx.example.test";
+        SqliteStore header_store(header_path);
+        MailPipeline header_pipeline(header_store, header_settings);
+        assert(header_pipeline.initialize(&error));
+        const std::string trusted_header_mail =
+            "Authentication-Results: mx.example.test; spf=fail; dkim=pass; dmarc=fail\r\n"
+            "From: sender@from.example.test\r\n"
+            "Return-Path: <bounce@return.example.test>\r\n"
+            "Reply-To: support@reply.example.test\r\n"
+            "Subject: 通知\r\n\r\n"
+            "お知らせです。";
+        ParsedMail trusted_parsed;
+        Result trusted_result;
+        assert(header_pipeline.analyze(trusted_header_mail, trusted_parsed, trusted_result, &error));
+        assert(trusted_parsed.message.trusted_authentication_results);
+        auto has_rule = [&](const Result& value, const std::string& id) {
+            return std::any_of(value.findings.begin(), value.findings.end(),
+                [&](const Finding& finding) { return finding.rule == id; });
+        };
+        assert(has_rule(trusted_result, "auth.spf_fail"));
+        assert(has_rule(trusted_result, "auth.dmarc_fail"));
+        assert(has_rule(trusted_result, "header.return_path_mismatch"));
+        assert(has_rule(trusted_result, "header.reply_to_mismatch"));
+
+        const std::string spoofed_header_mail =
+            "Authentication-Results: attacker.example.test; spf=fail; dkim=fail; dmarc=fail\r\n"
+            "From: sender@from.example.test\r\n"
+            "Return-Path: <bounce@return.example.test>\r\n"
+            "Subject: 通知\r\n\r\n"
+            "お知らせです。";
+        ParsedMail spoofed_parsed;
+        Result spoofed_result;
+        assert(header_pipeline.analyze(spoofed_header_mail, spoofed_parsed, spoofed_result, &error));
+        assert(!spoofed_parsed.message.trusted_authentication_results);
+        assert(!has_rule(spoofed_result, "auth.spf_fail"));
+        assert(!has_rule(spoofed_result, "auth.dkim_fail"));
+        assert(!has_rule(spoofed_result, "auth.dmarc_fail"));
+        assert(!has_rule(spoofed_result, "header.return_path_mismatch"));
+    }
+    std::filesystem::remove(header_path);
+    std::filesystem::remove(header_path + "-wal");
+    std::filesystem::remove(header_path + "-shm");
 
     std::cout << "All Becky AntiSpam engine and storage tests passed.\n";
     return 0;

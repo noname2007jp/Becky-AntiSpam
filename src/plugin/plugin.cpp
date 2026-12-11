@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wincrypt.h>
 #include <shlobj.h>
 
 #include "mail_pipeline.hpp"
@@ -7,6 +8,8 @@
 #include "tokenizer.hpp"
 #include "data_paths.hpp"
 #include "sha256.hpp"
+#include "spamhaus_dbl.hpp"
+#include "spamhaus_dns.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -24,6 +27,7 @@
 #include <array>
 
 int show_plugin_setup(HWND);
+void set_plugin_module_instance(HINSTANCE);
 
 namespace {
 constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
@@ -120,6 +124,49 @@ void test_log(const char* level, const std::string& message) noexcept {
     // operational log so they remain visible if test-detail.log cannot be opened.
     log_line(g_debug_log, level, message, kTestLogLimit);
     log_line(g_audit_log, level, std::string("[TEST] ") + message, kDefaultLogLimit);
+}
+
+
+std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
+    wchar_t encoded[4096]{};
+    GetPrivateProfileStringW(L"blacklist", L"dqs_key_protected", L"",
+        encoded, static_cast<DWORD>(std::size(encoded)), ini.c_str());
+    const std::wstring hex(encoded);
+    if (hex.empty() || (hex.size() % 2) != 0) return {};
+    auto nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+    };
+    std::vector<BYTE> bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int high = nibble(hex[i]), low = nibble(hex[i + 1]);
+        if (high < 0 || low < 0) return {};
+        bytes.push_back(static_cast<BYTE>((high << 4) | low));
+    }
+    DATA_BLOB input{static_cast<DWORD>(bytes.size()), bytes.data()}, output{};
+    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+    std::wstring plain;
+    if (output.cbData >= sizeof(wchar_t) && output.cbData % sizeof(wchar_t) == 0) {
+        plain.assign(reinterpret_cast<const wchar_t*>(output.pbData),
+                     output.cbData / sizeof(wchar_t));
+        while (!plain.empty() && plain.back() == L'\0') plain.pop_back();
+    }
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    if (plain.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string result(static_cast<std::size_t>(needed), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), result.data(), needed, nullptr, nullptr) <= 0)
+        return {};
+    SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
+    return result;
 }
 
 bool initialize_plugin() {
@@ -219,8 +266,48 @@ bool initialize_plugin() {
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
     beckyas::Settings classifier_settings;
     classifier_settings.brand_rules = std::move(brand_rules);
-    operational_log("INFO", std::string("brand rules loaded count=") +
-        std::to_string(classifier_settings.brand_rules.size()));
+    classifier_settings.enable_header_analysis =
+        GetPrivateProfileIntW(L"header_check", L"enabled", 0, ini.c_str()) != 0;
+    classifier_settings.enable_authentication_rules = classifier_settings.enable_header_analysis;
+    classifier_settings.enable_spf_check =
+        GetPrivateProfileIntW(L"header_check", L"spf", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dkim_check =
+        GetPrivateProfileIntW(L"header_check", L"dkim", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dmarc_check =
+        GetPrivateProfileIntW(L"header_check", L"dmarc", 1, ini.c_str()) != 0;
+    classifier_settings.enable_received_analysis =
+        GetPrivateProfileIntW(L"header_check", L"received", 1, ini.c_str()) != 0;
+    classifier_settings.enable_identity_analysis =
+        GetPrivateProfileIntW(L"header_check", L"identity", 1, ini.c_str()) != 0;
+    wchar_t trusted_authserv[256]{};
+    GetPrivateProfileStringW(L"header_check", L"trusted_authserv_id", L"",
+        trusted_authserv, 256, ini.c_str());
+    const int authserv_bytes = WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+        nullptr, 0, nullptr, nullptr);
+    if (authserv_bytes > 1) {
+        classifier_settings.trusted_authserv_id.resize(static_cast<std::size_t>(authserv_bytes));
+        if (WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+            classifier_settings.trusted_authserv_id.data(), authserv_bytes, nullptr, nullptr) > 0)
+            classifier_settings.trusted_authserv_id.pop_back();
+        else classifier_settings.trusted_authserv_id.clear();
+    }
+    const int blacklist_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+    const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_domain = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_local = GetPrivateProfileIntW(L"blacklist", L"local_enabled", 1, ini.c_str()) != 0;
+    operational_log("INFO", std::string("header settings enabled=") +
+        (classifier_settings.enable_header_analysis ? "on" : "off") +
+        " trusted_authserv_configured=" +
+        (classifier_settings.trusted_authserv_id.empty() ? "no" : "yes") +
+        " spf=" + (classifier_settings.enable_spf_check ? "on" : "off") +
+        " dkim=" + (classifier_settings.enable_dkim_check ? "on" : "off") +
+        " dmarc=" + (classifier_settings.enable_dmarc_check ? "on" : "off") +
+        " received=" + (classifier_settings.enable_received_analysis ? "on" : "off") +
+        " identity=" + (classifier_settings.enable_identity_analysis ? "on" : "off"));
+    operational_log("INFO", std::string("blacklist settings provider=") +
+        std::to_string(blacklist_provider) + " ip=" + (blacklist_ip ? "on" : "off") +
+        " domain=" + (blacklist_domain ? "on" : "off") +
+        " local=" + (blacklist_local ? "on" : "off"));
     g_pipeline = std::make_unique<beckyas::MailPipeline>(*g_store, classifier_settings);
     std::string error;
     if (!g_pipeline->initialize(&error)) {
@@ -501,21 +588,8 @@ void evaluate_selected_messages(bool expected_spam) {
             " failed=" + std::to_string(failed) +
             " training=unchanged");
 
-        const std::wstring expected_text = expected_spam ? L"迷惑メール" : L"正常メール";
-        const std::wstring summary =
-            expected_text + L"として評価ラベルを登録しました。\n\n" +
-            L"選択メール: " + std::to_wstring(selected) + L" 件\n" +
-            L"登録成功: " + std::to_wstring(labeled) + L" 件\n" +
-            L"登録失敗: " + std::to_wstring(failed) + L" 件\n\n" +
-            L"現在の判定結果（登録成功分）\n" +
-            L"正常 (Ham): " + std::to_wstring(predicted_ham) + L" 件\n" +
-            L"要確認 (Review): " + std::to_wstring(predicted_review) + L" 件\n" +
-            L"迷惑メール (Spam): " + std::to_wstring(predicted_spam) + L" 件\n\n" +
-            L"正解ラベルとの一致: " + std::to_wstring(matched) + L" 件\n" +
-            L"不一致または要確認: " + std::to_wstring(mismatched) + L" 件\n\n" +
-            L"※ 評価用ラベルのみを保存し、学習データは変更していません。";
-        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 評価",
-                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+        // Successful evaluation is recorded in the operational log above.
+        // Do not show a modal completion dialog for routine bulk labeling.
     } catch (...) {
         operational_log("ERROR", std::string("evaluation labeling callback failed label=") + expected);
         MessageBoxW(nullptr, L"評価ラベルの登録中に予期しないエラーが発生しました。",
@@ -534,7 +608,10 @@ void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
 
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(instance);
+        set_plugin_module_instance(instance);
+    }
     return TRUE;
 }
 
@@ -547,6 +624,7 @@ int WINAPI BKC_OnStart() {
     return 0;
 }
 int WINAPI BKC_OnExit() {
+    beckyas::shutdown_spamhaus_dns();
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
         operational_log("INFO", "shutdown");
@@ -632,7 +710,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         }
         if (source.empty() || source.size() > kMaxMessageBytes) return 0;
 
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::unique_lock<std::mutex> lock(g_mutex);
         if (!g_pipeline && !initialize_plugin()) {
             operational_log("ERROR", "filter annotation skipped: pipeline unavailable");
             return 0;
@@ -649,22 +727,70 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             operational_log("ERROR", "filter analysis failed: " + error);
             return 0;
         }
+        const auto& model_snapshot = g_pipeline->model();
+        const auto ham_samples_snapshot = model_snapshot.ham_samples();
+        const auto spam_samples_snapshot = model_snapshot.spam_samples();
+
+        const auto ini = g_data_dir / L"settings.ini";
+        const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+        const bool dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+        lock.unlock(); // Never hold the pipeline mutex while waiting for DNS.
+
+        beckyas::SpamhausDblSummary dbl;
+        if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+            const auto url_text = parsed.message.body + "\n" + parsed.message.html_source;
+            const auto hosts = beckyas::extract_dbl_url_hosts(url_text, 20);
+            if (!hosts.empty()) {
+                auto key = dbl_provider == 2
+                    ? read_spamhaus_dqs_key(ini) : std::string{};
+                if (dbl_provider == 2 && key.empty()) {
+                    dbl.lookup_errors = 1; // Missing/invalid DPAPI key: fail open.
+                } else {
+                    dbl = beckyas::check_spamhaus_dbl(hosts, dbl_provider, key, 1500);
+                }
+                if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+                if (dbl.force_spam) {
+                    result.verdict = beckyas::Verdict::Spam;
+                    result.findings.push_back({"spamhaus.dbl.force_spam", 0,
+                        "Spamhaus DBLのブロック対象ドメインに一致"});
+                }
+                if (dbl.score > 0) {
+                    result.score = (std::min)(100, result.score + dbl.score);
+                    if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
+                    else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                        result.verdict = beckyas::Verdict::Review;
+                    result.findings.push_back({"spamhaus.dbl.abused_legitimate",
+                        dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
+                }
+            }
+        }
+        lock.lock();
+
+
+        test_log("INFO", std::string("spamhaus-dbl queried=") +
+            std::to_string(dbl.queried) +
+            " strict_hits=" + std::to_string(dbl.strict_hits) +
+            " abused_legitimate_hits=" + std::to_string(dbl.abused_legit_hits) +
+            " lookup_errors=" + std::to_string(dbl.lookup_errors) +
+            " timeout=" + (dbl.timed_out ? "yes" : "no") +
+            " score_added=" + std::to_string(dbl.score));
 
         // Detailed diagnostics intentionally contain classifier metadata only.
         // Never log sender, subject, headers, body, tokens, or raw message data.
         const char* verdict_name = result.verdict == beckyas::Verdict::Spam ? "Spam" :
             result.verdict == beckyas::Verdict::Review ? "Review" : "Ham";
-        const auto& model = g_pipeline->model();
         const auto bayes_percent = static_cast<int>(
             result.bayes_probability * 100.0 + 0.5);
         const auto parsed_url_count = diagnostic_url_count(
-            parsed.message.subject + "\n" + parsed.message.headers + "\n" + parsed.message.body);
+            parsed.message.subject + "\n" + parsed.message.headers + "\n" +
+            parsed.message.body + "\n" + parsed.message.html_source);
         test_log("INFO", std::string("parse-metadata source_bytes=") +
             std::to_string(parsed.source_bytes) +
             " header_count=" + std::to_string(parsed.headers.size()) +
             " subject_bytes=" + std::to_string(parsed.message.subject.size()) +
             " classifier_header_bytes=" + std::to_string(parsed.message.headers.size()) +
             " body_bytes=" + std::to_string(parsed.message.body.size()) +
+            " html_source_bytes=" + std::to_string(parsed.message.html_source.size()) +
             " url_count=" + std::to_string(parsed_url_count) +
             " mime_parts=" + std::to_string(parsed.mime_parts) +
             " attachments=" + std::to_string(parsed.attachments.size()) +
@@ -691,8 +817,8 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
                 std::to_string(result.bayes_correlation.evidence_log_odds) +
             " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
             " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
-            " ham_samples=" + std::to_string(model.ham_samples()) +
-            " spam_samples=" + std::to_string(model.spam_samples()) +
+            " ham_samples=" + std::to_string(ham_samples_snapshot) +
+            " spam_samples=" + std::to_string(spam_samples_snapshot) +
             " findings=" + std::to_string(result.findings.size()));
         for (const auto& finding : result.findings) {
             test_log("INFO", std::string("finding rule=") + finding.rule +

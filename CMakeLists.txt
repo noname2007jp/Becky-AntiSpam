@@ -27,6 +27,7 @@ target_compile_definitions(sqlite3 PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_
 
 add_library(antispam_engine
     src/engine/antispam.cpp
+    src/engine/spamhaus_dbl.cpp
     src/engine/tokenizer.cpp
     src/parser/message_parser.cpp
     src/crypto/sha256.cpp
@@ -64,13 +65,14 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
     # Becky! is a 32-bit application; its plugin must remain Win32/x86.
     add_library(becky_antispam_plugin SHARED
         src/plugin/plugin.cpp
+        src/plugin/spamhaus_dns.cpp
         src/plugin/settings_dialog.cpp
         src/plugin/BeckyAntiSpam.def
     )
     target_include_directories(becky_antispam_plugin PRIVATE
         src/engine src/parser src/storage src/pipeline src/crypto
     )
-    target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32)
+    target_link_libraries(becky_antispam_plugin PRIVATE antispam_pipeline shell32 crypt32 dnsapi)
     set_target_properties(becky_antispam_plugin PROPERTIES
         PREFIX ""
         OUTPUT_NAME "BeckyAntiSpam"
