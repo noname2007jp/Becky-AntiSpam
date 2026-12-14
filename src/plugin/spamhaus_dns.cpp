@@ -186,70 +186,100 @@ SpamhausDblSummary check_spamhaus_dbl(
     struct Pending {
         std::future<DblPolicyResult> future;
     };
-    std::vector<Pending> pending;
+    // One shared deadline covers every URL host in this message. Process hosts
+    // in bounded batches so messages with more than four links are not silently
+    // truncated, while keeping resolver concurrency capped at four.
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    const auto count = std::min<std::size_t>(hosts.size(), kMaxWorkers);
+    std::size_t next_host = 0;
+    bool stop_lookups = false;
 
-    for (std::size_t i = 0; i < count; ++i) {
-        const auto query = make_spamhaus_dbl_query(hosts[i], provider, dqs_key);
-        if (query.empty()) continue;
-        const auto cache_key = sha256_hex(query);
-        DblPolicyResult cached;
-        if (cached_answer(cache_key, cached)) {
-            ++summary.queried;
-            if (cached.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
-            else if (cached.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
-            else if (cached.disposition == DblDisposition::Error) ++summary.lookup_errors;
-            continue;
-        }
+    while (next_host < hosts.size() && !stop_lookups) {
+        std::vector<Pending> pending;
+        pending.reserve(kMaxWorkers);
 
-        unsigned int active = 0;
-        {
-            std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex);
-            if (g_shutting_down) {
+        while (next_host < hosts.size() && pending.size() < kMaxWorkers) {
+            if (Clock::now() >= deadline) {
+                stop_lookups = true;
+                break;
+            }
+            const auto query = make_spamhaus_dbl_query(hosts[next_host++], provider, dqs_key);
+            if (query.empty()) continue;
+            const auto cache_key = sha256_hex(query);
+            DblPolicyResult cached;
+            if (cached_answer(cache_key, cached)) {
+                ++summary.queried;
+                if (cached.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
+                else if (cached.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
+                else if (cached.disposition == DblDisposition::Error) ++summary.lookup_errors;
+                continue;
+            }
+
+            unsigned int active = 0;
+            {
+                std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex);
+                if (g_shutting_down) {
+                    ++summary.lookup_errors;
+                    continue;
+                }
+                active = g_active_workers.load();
+                while (active < kMaxWorkers &&
+                       !g_active_workers.compare_exchange_weak(active, active + 1)) {}
+            }
+            if (active >= kMaxWorkers) {
                 ++summary.lookup_errors;
                 continue;
             }
-            active = g_active_workers.load();
-            while (active < kMaxWorkers &&
-                   !g_active_workers.compare_exchange_weak(active, active + 1)) {}
-        }
-        if (active >= kMaxWorkers) {
-            ++summary.lookup_errors;
-            continue;
+
+            const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - Clock::now()).count();
+            if (remaining <= 0) {
+                worker_finished();
+                stop_lookups = true;
+                break;
+            }
+            const auto query_timeout = static_cast<unsigned int>(
+                std::min<long long>(remaining, 0xffffffffLL));
+
+            std::future<DblPolicyResult> future;
+            try {
+                auto promise = std::make_shared<std::promise<DblPolicyResult>>();
+                future = promise->get_future();
+                std::thread([promise, query, cache_key, query_timeout] {
+                    DblPolicyResult result;
+                    try { result = query_dns(query, query_timeout); }
+                    catch (...) { result = {DblDisposition::Error, 0}; }
+                    try { cache_answer(cache_key, result); } catch (...) {}
+                    try { promise->set_value(result); } catch (...) {}
+                    worker_finished();
+                }).detach();
+            } catch (...) {
+                worker_finished();
+                ++summary.lookup_errors;
+                continue;
+            }
+            pending.push_back({std::move(future)});
+            ++summary.queried;
         }
 
-        std::future<DblPolicyResult> future;
-        try {
-            auto promise = std::make_shared<std::promise<DblPolicyResult>>();
-            future = promise->get_future();
-            std::thread([promise, query, cache_key, timeout_ms] {
-                DblPolicyResult result;
-                try { result = query_dns(query, timeout_ms); }
-                catch (...) { result = {DblDisposition::Error, 0}; }
-                try { cache_answer(cache_key, result); } catch (...) {}
-                try { promise->set_value(result); } catch (...) {}
-                worker_finished();
-            }).detach();
-        } catch (...) {
-            worker_finished();
-            ++summary.lookup_errors;
-            continue;
+        for (auto& item : pending) {
+            if (item.future.wait_until(deadline) != std::future_status::ready) {
+                summary.timed_out = true;
+                ++summary.lookup_errors;
+                stop_lookups = true;
+                continue;
+            }
+            const auto answer = item.future.get();
+            if (answer.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
+            else if (answer.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
+            else if (answer.disposition == DblDisposition::Error) ++summary.lookup_errors;
         }
-        pending.push_back({std::move(future)});
-        ++summary.queried;
     }
 
-    for (auto& item : pending) {
-        if (item.future.wait_until(deadline) != std::future_status::ready) {
-            summary.timed_out = true;
-            ++summary.lookup_errors;
-            continue; // Worker remains bounded and is drained by shutdown_spamhaus_dns().
-        }
-        const auto answer = item.future.get();
-        if (answer.disposition == DblDisposition::ForceSpam) ++summary.strict_hits;
-        else if (answer.disposition == DblDisposition::AddScore) ++summary.abused_legit_hits;
-        else if (answer.disposition == DblDisposition::Error) ++summary.lookup_errors;
+    // Count remaining syntactically unprocessed hosts as skipped lookups. The
+    // caller can distinguish a clean negative response from incomplete coverage.
+    if (next_host < hosts.size()) {
+        summary.timed_out = true;
+        summary.lookup_errors += hosts.size() - next_host;
     }
 
     summary.force_spam = summary.strict_hits > 0;
