@@ -41,6 +41,35 @@ int main() {
     assert(url_hosts[0] == "example.com");
     assert(url_hosts[1] == "example.net");
     assert(url_hosts[2] == "example.org");
+    // Extraction retains the configured 20-host ceiling; DNS lookup
+    // processes this complete list in batches rather than truncating at four.
+    std::string many_urls;
+    many_urls += " https://host0.example.test/path";
+    many_urls += " https://host1.example.test/path";
+    many_urls += " https://host2.example.test/path";
+    many_urls += " https://host3.example.test/path";
+    many_urls += " https://host4.example.test/path";
+    many_urls += " https://host5.example.test/path";
+    many_urls += " https://host6.example.test/path";
+    many_urls += " https://host7.example.test/path";
+    many_urls += " https://host8.example.test/path";
+    many_urls += " https://host9.example.test/path";
+    many_urls += " https://host10.example.test/path";
+    many_urls += " https://host11.example.test/path";
+    many_urls += " https://host12.example.test/path";
+    many_urls += " https://host13.example.test/path";
+    many_urls += " https://host14.example.test/path";
+    many_urls += " https://host15.example.test/path";
+    many_urls += " https://host16.example.test/path";
+    many_urls += " https://host17.example.test/path";
+    many_urls += " https://host18.example.test/path";
+    many_urls += " https://host19.example.test/path";
+    many_urls += " https://host20.example.test/path";
+    many_urls += " https://host21.example.test/path";
+    const auto many_hosts = extract_dbl_url_hosts(many_urls, 20);
+    assert(many_hosts.size() == 20);
+    assert(many_hosts.front() == "host0.example.test");
+    assert(many_hosts.back() == "host19.example.test");
     assert(make_spamhaus_dbl_query("sub.example.com", 1, "") ==
            "sub.example.com.dbl.spamhaus.org");
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
