@@ -192,7 +192,7 @@ bool valid_profile_name(const std::wstring& value) {
     if (value.empty() || value.size() > 32) return false;
     std::wstring reserved = value;
     std::transform(reserved.begin(), reserved.end(), reserved.begin(),
-        [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+        [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
     if (reserved == L"recommended") return false;
     return std::all_of(value.begin(), value.end(), [](wchar_t c) {
         return c >= 0x20 && c != L'[' && c != L']' && c != L'=';
