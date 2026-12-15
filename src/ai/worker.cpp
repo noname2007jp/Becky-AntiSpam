@@ -5,10 +5,12 @@
 
 #include <cstdint>
 #include <cstring>
-#include <cstdio>
 #include <vector>
 
 namespace {
+
+constexpr std::uint32_t kMaxSubjectBytes = 64u * 1024u;
+constexpr std::uint32_t kMaxBodyBytes = 1024u * 1024u;
 
 bool read_exact(HANDLE pipe, void* buffer, DWORD bytes) {
     auto* out = static_cast<unsigned char*>(buffer);
@@ -44,7 +46,33 @@ bool send_response(HANDLE pipe, beckyas::ai::Status status) {
     return write_exact(pipe, &response, sizeof(response));
 }
 
-bool handle_client(HANDLE pipe) {
+bool valid_utf8(const unsigned char* data, std::size_t size) {
+    std::size_t i = 0;
+    while (i < size) {
+        const unsigned char c = data[i++];
+        if (c <= 0x7f) continue;
+        std::uint32_t code = 0;
+        std::size_t continuation = 0;
+        if (c >= 0xc2 && c <= 0xdf) { code = c & 0x1f; continuation = 1; }
+        else if (c >= 0xe0 && c <= 0xef) { code = c & 0x0f; continuation = 2; }
+        else if (c >= 0xf0 && c <= 0xf4) { code = c & 0x07; continuation = 3; }
+        else return false;
+        if (i + continuation > size) return false;
+        for (std::size_t n = 0; n < continuation; ++n) {
+            const unsigned char next = data[i++];
+            if ((next & 0xc0) != 0x80) return false;
+            code = (code << 6) | (next & 0x3f);
+        }
+        if ((continuation == 1 && code < 0x80) ||
+            (continuation == 2 && code < 0x800) ||
+            (continuation == 3 && code < 0x10000) ||
+            (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff)
+            return false;
+    }
+    return true;
+}
+
+bool handle_client(HANDLE pipe, bool& shutdown_requested) {
     using namespace beckyas::ai;
     RequestHeader request{};
     if (!read_exact(pipe, &request, sizeof(request))) return false;
@@ -72,13 +100,25 @@ bool handle_client(HANDLE pipe) {
         std::memcpy(&lengths, payload.data(), sizeof(lengths));
         const std::uint64_t expected = sizeof(lengths) +
             static_cast<std::uint64_t>(lengths.subject_bytes) + lengths.body_bytes;
-        if (expected != payload.size()) return send_response(pipe, Status::InvalidRequest);
+        if (expected != payload.size() ||
+            lengths.subject_bytes > kMaxSubjectBytes ||
+            lengths.body_bytes > kMaxBodyBytes) {
+            return send_response(pipe, Status::InvalidRequest);
+        }
+        const auto* text = payload.data() + sizeof(lengths);
+        if (!valid_utf8(text, lengths.subject_bytes) ||
+            !valid_utf8(text + lengths.subject_bytes, lengths.body_bytes)) {
+            return send_response(pipe, Status::InvalidRequest);
+        }
 
-        // Inference is deliberately disabled until a validated fine-tuned ONNX
-        // model and its matching Japanese tokenizer are packaged with the worker.
+        // No production model is packaged yet. Keep the protocol operational,
+        // but never fabricate a classification while the model is unavailable.
         return send_response(pipe, Status::ModelNotReady);
     }
     case Command::Shutdown:
+        if (request.payload_bytes != 0)
+            return send_response(pipe, Status::InvalidRequest);
+        shutdown_requested = true;
         return send_response(pipe, Status::Ok);
     default:
         return send_response(pipe, Status::InvalidRequest);
@@ -89,7 +129,8 @@ bool handle_client(HANDLE pipe) {
 
 int wmain() {
     using namespace beckyas::ai;
-    for (;;) {
+    bool shutdown_requested = false;
+    while (!shutdown_requested) {
         HANDLE pipe = CreateNamedPipeW(
             kDefaultPipeName,
             PIPE_ACCESS_DUPLEX,
@@ -100,10 +141,11 @@ int wmain() {
         const BOOL connected = ConnectNamedPipe(pipe, nullptr)
             ? TRUE : (GetLastError() == ERROR_PIPE_CONNECTED);
         if (connected) {
-            handle_client(pipe);
+            handle_client(pipe, shutdown_requested);
             FlushFileBuffers(pipe);
             DisconnectNamedPipe(pipe);
         }
         CloseHandle(pipe);
     }
+    return 0;
 }

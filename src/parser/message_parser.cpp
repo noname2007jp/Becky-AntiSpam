@@ -231,6 +231,7 @@ struct MimeContext {
     ParsedMail& output;
     std::string plain;
     std::string html;
+    std::string html_source;
     std::size_t decoded_text_bytes = 0;
 };
 void parse_entity(const std::string& entity, std::size_t depth, MimeContext& ctx) {
@@ -307,7 +308,18 @@ void parse_entity(const std::string& entity, std::size_t depth, MimeContext& ctx
     auto decoded = decode_transfer(body, transfer);
     const auto charset = param(content_type, "charset");
     if (!charset.empty()) decoded = charset_to_utf8(decoded, charset);
-    if (media_type == "text/html") append_bounded(ctx.html, strip_html(decoded), ctx.limits.max_decoded_text_bytes, ctx.decoded_text_bytes, ctx.output.body_truncated);
+    if (media_type == "text/html") {
+        append_bounded(ctx.html, strip_html(decoded), ctx.limits.max_decoded_text_bytes,
+                       ctx.decoded_text_bytes, ctx.output.body_truncated);
+        if (ctx.html_source.size() < ctx.limits.max_decoded_text_bytes) {
+            const auto remaining = ctx.limits.max_decoded_text_bytes - ctx.html_source.size();
+            const auto copied = std::min(remaining, decoded.size());
+            ctx.html_source.append(decoded.data(), copied);
+            if (copied < decoded.size()) ctx.output.body_truncated = true;
+        } else if (!decoded.empty()) {
+            ctx.output.body_truncated = true;
+        }
+    }
     else if (media_type == "text/plain" || media_type.empty()) append_bounded(ctx.plain, decoded, ctx.limits.max_decoded_text_bytes, ctx.decoded_text_bytes, ctx.output.body_truncated);
 }
 } // namespace
@@ -339,6 +351,7 @@ bool MessageParser::parse(const std::string& raw_message, ParsedMail& output, st
     }
     output.message.from = decode_words(header_value(output.headers, "from"));
     output.message.return_path = decode_words(header_value(output.headers, "return-path"));
+    output.message.reply_to = decode_words(header_value(output.headers, "reply-to"));
     output.message.subject = decode_words(header_value(output.headers, "subject"));
     // Only retain stable, non-identity metadata headers for local classification.
     // Sender/recipient addresses, Received paths, Message-ID and authentication
@@ -364,6 +377,7 @@ bool MessageParser::parse(const std::string& raw_message, ParsedMail& output, st
     // Parse the complete entity so the root Content-Type and transfer-encoding apply.
     parse_entity(raw_message, 0, ctx);
     output.message.body = ctx.plain.empty() ? ctx.html : ctx.plain;
+    output.message.html_source = std::move(ctx.html_source);
     if (output.body_truncated) output.warnings.push_back("本文テキストを上限で切り詰めました");
     return true;
 }

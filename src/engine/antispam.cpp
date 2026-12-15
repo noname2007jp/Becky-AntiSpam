@@ -109,6 +109,10 @@ std::size_t count_url_markers(const std::string& text) {
 std::string combined_text(const Message& m) {
     return classifier_text(m);
 }
+int configured_score(const Settings& settings, const char* id, int fallback) {
+    const auto it = settings.score_weights.find(id);
+    return it == settings.score_weights.end() ? fallback : std::clamp(it->second, 0, 100);
+}
 void add(Result& r, const char* id, int score, const char* reason) {
     r.score += score;
     r.findings.push_back({id, score, reason});
@@ -268,20 +272,29 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
     Result r;
     const auto text = combined_text(m);
 
-    if (settings_.enable_authentication_rules && m.trusted_authentication_results) {
-        if (contains(m.spf_result, "fail")) add(r, "auth.spf_fail", 25, "SPF認証がfail");
-        if (contains(m.dkim_result, "fail")) add(r, "auth.dkim_fail", 20, "DKIM署名検証がfail");
-        if (contains(m.dmarc_result, "fail")) add(r, "auth.dmarc_fail", 25, "DMARC認証がfail");
+    if (settings_.enable_header_analysis && settings_.enable_authentication_rules &&
+        m.trusted_authentication_results) {
+        if (settings_.enable_spf_check && contains(m.spf_result, "fail"))
+            add(r, "auth.spf_fail", configured_score(settings_, "auth.spf_fail", 25), "SPF認証がfail");
+        if (settings_.enable_dkim_check && contains(m.dkim_result, "fail"))
+            add(r, "auth.dkim_fail", configured_score(settings_, "auth.dkim_fail", 20), "DKIM署名検証がfail");
+        if (settings_.enable_dmarc_check && contains(m.dmarc_result, "fail"))
+            add(r, "auth.dmarc_fail", configured_score(settings_, "auth.dmarc_fail", 25), "DMARC認証がfail");
     }
 
-    if (m.trusted_return_path && !m.from.empty() && !m.return_path.empty()) {
-        const auto from = lower(m.from);
-        const auto path = lower(m.return_path);
-        const auto at1 = from.rfind('@');
-        const auto at2 = path.rfind('@');
-        if (at1 != std::string::npos && at2 != std::string::npos &&
-            from.substr(at1 + 1) != path.substr(at2 + 1))
-            add(r, "header.return_path_mismatch", 10, "FromとReturn-Pathのドメインが不一致");
+    if (settings_.enable_header_analysis && settings_.enable_identity_analysis &&
+        m.trusted_return_path && !m.from.empty()) {
+        const auto from_domain = extract_from_domain(m.from);
+        const auto return_domain = extract_from_domain(m.return_path);
+        const auto reply_domain = extract_from_domain(m.reply_to);
+        if (!from_domain.empty() && !return_domain.empty() &&
+            from_domain != return_domain)
+            add(r, "header.return_path_mismatch", configured_score(settings_, "header.return_path_mismatch", 10),
+                "FromとReturn-Pathのドメインが不一致");
+        if (!from_domain.empty() && !reply_domain.empty() &&
+            from_domain != reply_domain)
+            add(r, "header.reply_to_mismatch", configured_score(settings_, "header.reply_to_mismatch", 5),
+                "FromとReply-Toのドメインが不一致（補助情報）");
     }
 
     // Brand impersonation: compare a matched brand in Subject / From display name
@@ -313,11 +326,12 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
             r.brand_from_allowed = from_allowed;
             if (!from_allowed) {
                 const int mismatch_score = (subject_match && display_match) ? 35 : 30;
-                add(r, "brand.domain_mismatch", mismatch_score,
+                add(r, "brand.domain_mismatch", configured_score(settings_,
+                    subject_match && display_match ? "brand.domain_mismatch.both" : "brand.domain_mismatch.single", mismatch_score),
                     "ブランド名とFromドメインが一致しない");
             }
             if (!from_allowed && looks_like_brand_domain(from_domain, brand.aliases))
-                add(r, "brand.lookalike_domain", 15,
+                add(r, "brand.lookalike_domain", configured_score(settings_, "brand.lookalike_domain", 15),
                     "Fromドメインがブランド名に類似している");
             const bool url_mismatch = !url_hosts.empty() &&
                 std::any_of(url_hosts.begin(), url_hosts.end(), [&](const std::string& host) {
@@ -326,7 +340,7 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
                 });
             r.brand_url_domain_mismatch = url_mismatch;
             if (url_mismatch)
-                add(r, "brand.url_domain_mismatch", 15,
+                add(r, "brand.url_domain_mismatch", configured_score(settings_, "brand.url_domain_mismatch", 15),
                     "ブランド名に関連するメール内URLのドメインが許可ドメインと一致しない");
             break;
         }
@@ -356,18 +370,18 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
     });
 
     if (account_lure)
-        add(r, "content.account_lure", 10, "アカウント確認・停止を促す表現");
+        add(r, "content.account_lure", configured_score(settings_, "content.account_lure", 10), "アカウント確認・停止を促す表現");
     if (payment_lure)
-        add(r, "content.payment_lure", 10, "支払い・決済情報の確認を促す表現");
+        add(r, "content.payment_lure", configured_score(settings_, "content.payment_lure", 10), "支払い・決済情報の確認を促す表現");
     if (delivery_lure)
-        add(r, "content.delivery_lure", 10, "配送・再配達の確認を促す表現");
+        add(r, "content.delivery_lure", configured_score(settings_, "content.delivery_lure", 10), "配送・再配達の確認を促す表現");
     if (urgency_lure)
-        add(r, "content.urgency", 5, "期限や緊急性を強調する表現");
+        add(r, "content.urgency", configured_score(settings_, "content.urgency", 5), "期限や緊急性を強調する表現");
 
     const auto url_count = count_url_markers(text);
     const bool action_lure = account_lure || payment_lure || delivery_lure;
     if (url_count > 0 && action_lure)
-        add(r, "content.lure_with_url", 10, "誘導表現とURLが同時に存在");
+        add(r, "content.lure_with_url", configured_score(settings_, "content.lure_with_url", 10), "誘導表現とURLが同時に存在");
 
     // Catch common Japanese phishing wording variants without treating a
     // generic "確認" or "ログイン" phrase as suspicious on its own.
@@ -393,28 +407,28 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
         "ご確認ください", "アクセスしてください", "click here", "follow this link"
     });
     if (url_count > 0 && generic_lure && !action_lure)
-        add(r, "content.generic_lure_url", 22, "アカウント・支払い操作を促す表現とURL");
+        add(r, "content.generic_lure_url", configured_score(settings_, "content.generic_lure_url", 22), "アカウント・支払い操作を促す表現とURL");
     if (url_count > 0 && call_to_action && !action_lure)
-        add(r, "content.call_to_action_url", 8, "操作を促す文言とURL");
+        add(r, "content.call_to_action_url", configured_score(settings_, "content.call_to_action_url", 8), "操作を促す文言とURL");
     if (settings_.enable_url_rules) {
         if (std::regex_search(text, std::regex(R"(https?://(?:\d{1,3}\.){3}\d{1,3})", std::regex::icase)))
-            add(r, "url.ip_literal", 20, "IPアドレスを直接指定したURL");
+            add(r, "url.ip_literal", configured_score(settings_, "url.ip_literal", 20), "IPアドレスを直接指定したURL");
         if (contains(text, "xn--"))
-            add(r, "url.punycode", 10, "Punycodeを含むURLまたはドメイン");
+            add(r, "url.punycode", configured_score(settings_, "url.punycode", 10), "Punycodeを含むURLまたはドメイン");
         if (contains_any(text, {
             "bit.ly/", "tinyurl.com/", "t.co/", "is.gd/", "cutt.ly/",
             "rebrand.ly/", "shorturl.at/"
         }))
-            add(r, "url.shortener", 8, "短縮URLサービスへのリンク");
+            add(r, "url.shortener", configured_score(settings_, "url.shortener", 8), "短縮URLサービスへのリンク");
         if (url_count >= 4)
-            add(r, "url.multiple", 8, "複数のURLを検出");
+            add(r, "url.multiple", configured_score(settings_, "url.multiple", 8), "複数のURLを検出");
     }
 
     if (model) {
         r.bayes_probability = model->spam_probability(text);
         r.bayes_correlation = model->compare_correlation_adjusted(text);
         if (model->spam_samples() >= 5 && model->ham_samples() >= 5) {
-            const int bayes_score = static_cast<int>(std::lround(r.bayes_probability * 40.0));
+            const int bayes_score = static_cast<int>(std::lround(r.bayes_probability * std::clamp(settings_.bayes_max_score, 0, 100)));
             if (bayes_score > 0) add(r, "bayes.probability", bayes_score, "学習モデルによる迷惑メール確率");
         }
     }

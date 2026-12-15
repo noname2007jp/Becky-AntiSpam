@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <wincrypt.h>
 #include <shlobj.h>
 
 #include "mail_pipeline.hpp"
@@ -7,6 +8,9 @@
 #include "tokenizer.hpp"
 #include "data_paths.hpp"
 #include "sha256.hpp"
+#include "spamhaus_dbl.hpp"
+#include "spamhaus_dns.hpp"
+#include "ai_client.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -22,8 +26,10 @@
 #include <cctype>
 #include <unordered_map>
 #include <array>
+#include <chrono>
 
 int show_plugin_setup(HWND);
+void set_plugin_module_instance(HINSTANCE);
 
 namespace {
 constexpr std::size_t kMaxMessageBytes = 5u * 1024u * 1024u;
@@ -43,6 +49,8 @@ struct LogSettings {
     bool test_mode = false;
 };
 std::mutex g_mutex;
+std::mutex g_ai_worker_mutex;
+HANDLE g_ai_worker_process = nullptr;
 std::unique_ptr<beckyas::SqliteStore> g_store;
 std::unique_ptr<beckyas::MailPipeline> g_pipeline;
 std::filesystem::path g_data_dir, g_audit_log, g_debug_log;
@@ -59,7 +67,7 @@ BeckyGetNextMailFn g_becky_get_next_mail = nullptr;
 BeckyGetSourceFn g_becky_get_source = nullptr;
 BeckyFreeFn g_becky_free = nullptr;
 BeckyRegisterCommandFn g_becky_register_command = nullptr;
-int g_ham_key = 'H';
+int g_ham_key = 'A';
 int g_spam_key = 'S';
 constexpr int kActionAddHeader = 8;
 constexpr int kFilterPass = 1;
@@ -120,6 +128,121 @@ void test_log(const char* level, const std::string& message) noexcept {
     // operational log so they remain visible if test-detail.log cannot be opened.
     log_line(g_debug_log, level, message, kTestLogLimit);
     log_line(g_audit_log, level, std::string("[TEST] ") + message, kDefaultLogLimit);
+}
+
+
+std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
+    wchar_t encoded[4096]{};
+    GetPrivateProfileStringW(L"blacklist", L"dqs_key_protected", L"",
+        encoded, static_cast<DWORD>(std::size(encoded)), ini.c_str());
+    const std::wstring hex(encoded);
+    if (hex.empty() || (hex.size() % 2) != 0) return {};
+    auto nibble = [](wchar_t c) -> int {
+        if (c >= L'0' && c <= L'9') return c - L'0';
+        if (c >= L'a' && c <= L'f') return c - L'a' + 10;
+        if (c >= L'A' && c <= L'F') return c - L'A' + 10;
+        return -1;
+    };
+    std::vector<BYTE> bytes;
+    bytes.reserve(hex.size() / 2);
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int high = nibble(hex[i]), low = nibble(hex[i + 1]);
+        if (high < 0 || low < 0) return {};
+        bytes.push_back(static_cast<BYTE>((high << 4) | low));
+    }
+    DATA_BLOB input{static_cast<DWORD>(bytes.size()), bytes.data()}, output{};
+    if (!CryptUnprotectData(&input, nullptr, nullptr, nullptr, nullptr,
+                            CRYPTPROTECT_UI_FORBIDDEN, &output)) return {};
+    std::wstring plain;
+    if (output.cbData >= sizeof(wchar_t) && output.cbData % sizeof(wchar_t) == 0) {
+        plain.assign(reinterpret_cast<const wchar_t*>(output.pbData),
+                     output.cbData / sizeof(wchar_t));
+        while (!plain.empty() && plain.back() == L'\0') plain.pop_back();
+    }
+    SecureZeroMemory(output.pbData, output.cbData);
+    LocalFree(output.pbData);
+    if (plain.empty()) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string result(static_cast<std::size_t>(needed), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, plain.data(),
+        static_cast<int>(plain.size()), result.data(), needed, nullptr, nullptr) <= 0)
+        return {};
+    SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
+    return result;
+}
+
+bool ensure_ai_worker() {
+    std::lock_guard<std::mutex> guard(g_ai_worker_mutex);
+    if (g_ai_worker_process) {
+        const DWORD state = WaitForSingleObject(g_ai_worker_process, 0);
+        if (state == WAIT_TIMEOUT) return true;
+        CloseHandle(g_ai_worker_process);
+        g_ai_worker_process = nullptr;
+        operational_log("WARN", "AI worker process had exited; restarting");
+    }
+
+    HMODULE plugin_module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&ensure_ai_worker),
+                            &plugin_module) || !plugin_module) {
+        operational_log("WARN", "AI worker startup failed: plugin module path unavailable");
+        return false;
+    }
+
+    std::array<wchar_t, 32768> module_path{};
+    const DWORD length = GetModuleFileNameW(plugin_module, module_path.data(),
+                                             static_cast<DWORD>(module_path.size()));
+    if (length == 0 || length >= module_path.size()) {
+        operational_log("WARN", "AI worker startup failed: plugin path could not be read");
+        return false;
+    }
+
+    const auto worker_path =
+        std::filesystem::path(module_path.data()).parent_path() / L"AntiSpamAI.exe";
+    if (!std::filesystem::exists(worker_path)) {
+        operational_log("WARN", "AI worker executable is missing beside plugin DLL");
+        return false;
+    }
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const BOOL created = CreateProcessW(
+        worker_path.c_str(), nullptr, nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW, nullptr, worker_path.parent_path().c_str(),
+        &startup, &process);
+    if (!created) {
+        operational_log("WARN", std::string("AI worker startup failed win32_error=") +
+            std::to_string(GetLastError()));
+        return false;
+    }
+    CloseHandle(process.hThread);
+    g_ai_worker_process = process.hProcess;
+    operational_log("INFO", "AI worker process started");
+    return true;
+}
+
+void stop_ai_worker() noexcept {
+    std::lock_guard<std::mutex> guard(g_ai_worker_mutex);
+    if (!g_ai_worker_process) return;
+
+    beckyas::ai::Client client(std::chrono::milliseconds(500));
+    std::string error;
+    if (!client.shutdown(&error)) {
+        operational_log("WARN", std::string("AI worker graceful shutdown failed: ") + error);
+    }
+    const DWORD wait = WaitForSingleObject(g_ai_worker_process, 2000);
+    if (wait == WAIT_TIMEOUT) {
+        operational_log("WARN", "AI worker did not exit after shutdown request; terminating");
+        TerminateProcess(g_ai_worker_process, 1);
+        WaitForSingleObject(g_ai_worker_process, 1000);
+    }
+    CloseHandle(g_ai_worker_process);
+    g_ai_worker_process = nullptr;
+    operational_log("INFO", "AI worker process stopped");
 }
 
 bool initialize_plugin() {
@@ -203,8 +326,8 @@ bool initialize_plugin() {
     }
 
     const auto ini = g_data_dir / L"settings.ini";
-    wchar_t ham_key[8] = L"H", spam_key[8] = L"S";
-    GetPrivateProfileStringW(L"review", L"ham_key", L"H", ham_key, 8, ini.c_str());
+    wchar_t ham_key[8] = L"A", spam_key[8] = L"S";
+    GetPrivateProfileStringW(L"review", L"ham_key", L"A", ham_key, 8, ini.c_str());
     GetPrivateProfileStringW(L"review", L"spam_key", L"S", spam_key, 8, ini.c_str());
     g_ham_key = (ham_key[0] >= L'a' && ham_key[0] <= L'z')
         ? ham_key[0] - L'a' + L'A' : ham_key[0];
@@ -219,8 +342,88 @@ bool initialize_plugin() {
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
     beckyas::Settings classifier_settings;
     classifier_settings.brand_rules = std::move(brand_rules);
-    operational_log("INFO", std::string("brand rules loaded count=") +
-        std::to_string(classifier_settings.brand_rules.size()));
+    // Load the selected scoring profile. Recommended uses the engine defaults.
+    wchar_t scoring_profile[64] = L"Recommended";
+    GetPrivateProfileStringW(L"scoring", L"active_profile", L"Recommended",
+        scoring_profile, static_cast<DWORD>(std::size(scoring_profile)), ini.c_str());
+    std::wstring scoring_section = L"scoring.profile.";
+    scoring_section += scoring_profile;
+    classifier_settings.review_threshold = std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str())), 0, 99);
+    classifier_settings.spam_threshold = std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str())),
+        classifier_settings.review_threshold + 1, 100);
+    classifier_settings.bayes_max_score = std::clamp(
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"bayes_max_score", 40, ini.c_str())), 0, 100);
+    struct ScoreSetting { const char* id; const wchar_t* key; int fallback; };
+    static constexpr ScoreSetting score_settings[] = {
+        {"auth.spf_fail", L"spf_fail", 25}, {"auth.dkim_fail", L"dkim_fail", 20},
+        {"auth.dmarc_fail", L"dmarc_fail", 25},
+        {"header.return_path_mismatch", L"return_path_mismatch", 10},
+        {"header.reply_to_mismatch", L"reply_to_mismatch", 5},
+        {"brand.domain_mismatch.single", L"brand_domain_mismatch_single", 30},
+        {"brand.domain_mismatch.both", L"brand_domain_mismatch_both", 35},
+        {"brand.lookalike_domain", L"brand_lookalike_domain", 15},
+        {"brand.url_domain_mismatch", L"brand_url_domain_mismatch", 15},
+        {"content.account_lure", L"account_lure", 10},
+        {"content.payment_lure", L"payment_lure", 10},
+        {"content.delivery_lure", L"delivery_lure", 10},
+        {"content.urgency", L"urgency", 5},
+        {"content.lure_with_url", L"lure_with_url", 10},
+        {"content.generic_lure_url", L"generic_lure_url", 22},
+        {"content.call_to_action_url", L"call_to_action_url", 8},
+        {"url.ip_literal", L"url_ip_literal", 20},
+        {"url.punycode", L"url_punycode", 10},
+        {"url.shortener", L"url_shortener", 8},
+        {"url.multiple", L"url_multiple", 8}
+    };
+    for (const auto& item : score_settings) {
+        const int value = std::clamp(
+            static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), item.key, item.fallback, ini.c_str())), 0, 100);
+        classifier_settings.score_weights[item.id] = value;
+    }
+    classifier_settings.enable_header_analysis =
+        GetPrivateProfileIntW(L"header_check", L"enabled", 0, ini.c_str()) != 0;
+    classifier_settings.enable_authentication_rules = classifier_settings.enable_header_analysis;
+    classifier_settings.enable_spf_check =
+        GetPrivateProfileIntW(L"header_check", L"spf", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dkim_check =
+        GetPrivateProfileIntW(L"header_check", L"dkim", 1, ini.c_str()) != 0;
+    classifier_settings.enable_dmarc_check =
+        GetPrivateProfileIntW(L"header_check", L"dmarc", 1, ini.c_str()) != 0;
+    classifier_settings.enable_received_analysis =
+        GetPrivateProfileIntW(L"header_check", L"received", 1, ini.c_str()) != 0;
+    classifier_settings.enable_identity_analysis =
+        GetPrivateProfileIntW(L"header_check", L"identity", 1, ini.c_str()) != 0;
+    wchar_t trusted_authserv[256]{};
+    GetPrivateProfileStringW(L"header_check", L"trusted_authserv_id", L"",
+        trusted_authserv, 256, ini.c_str());
+    const int authserv_bytes = WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+        nullptr, 0, nullptr, nullptr);
+    if (authserv_bytes > 1) {
+        classifier_settings.trusted_authserv_id.resize(static_cast<std::size_t>(authserv_bytes));
+        if (WideCharToMultiByte(CP_UTF8, 0, trusted_authserv, -1,
+            classifier_settings.trusted_authserv_id.data(), authserv_bytes, nullptr, nullptr) > 0)
+            classifier_settings.trusted_authserv_id.pop_back();
+        else classifier_settings.trusted_authserv_id.clear();
+    }
+    const int blacklist_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+    const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_domain = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+    const bool blacklist_local = GetPrivateProfileIntW(L"blacklist", L"local_enabled", 1, ini.c_str()) != 0;
+    operational_log("INFO", std::string("header settings enabled=") +
+        (classifier_settings.enable_header_analysis ? "on" : "off") +
+        " trusted_authserv_configured=" +
+        (classifier_settings.trusted_authserv_id.empty() ? "no" : "yes") +
+        " spf=" + (classifier_settings.enable_spf_check ? "on" : "off") +
+        " dkim=" + (classifier_settings.enable_dkim_check ? "on" : "off") +
+        " dmarc=" + (classifier_settings.enable_dmarc_check ? "on" : "off") +
+        " received=" + (classifier_settings.enable_received_analysis ? "on" : "off") +
+        " identity=" + (classifier_settings.enable_identity_analysis ? "on" : "off"));
+    operational_log("INFO", std::string("blacklist settings provider=") +
+        std::to_string(blacklist_provider) + " ip=" + (blacklist_ip ? "on" : "off") +
+        " domain=" + (blacklist_domain ? "on" : "off") +
+        " local=" + (blacklist_local ? "on" : "off"));
     g_pipeline = std::make_unique<beckyas::MailPipeline>(*g_store, classifier_settings);
     std::string error;
     if (!g_pipeline->initialize(&error)) {
@@ -501,21 +704,8 @@ void evaluate_selected_messages(bool expected_spam) {
             " failed=" + std::to_string(failed) +
             " training=unchanged");
 
-        const std::wstring expected_text = expected_spam ? L"迷惑メール" : L"正常メール";
-        const std::wstring summary =
-            expected_text + L"として評価ラベルを登録しました。\n\n" +
-            L"選択メール: " + std::to_wstring(selected) + L" 件\n" +
-            L"登録成功: " + std::to_wstring(labeled) + L" 件\n" +
-            L"登録失敗: " + std::to_wstring(failed) + L" 件\n\n" +
-            L"現在の判定結果（登録成功分）\n" +
-            L"正常 (Ham): " + std::to_wstring(predicted_ham) + L" 件\n" +
-            L"要確認 (Review): " + std::to_wstring(predicted_review) + L" 件\n" +
-            L"迷惑メール (Spam): " + std::to_wstring(predicted_spam) + L" 件\n\n" +
-            L"正解ラベルとの一致: " + std::to_wstring(matched) + L" 件\n" +
-            L"不一致または要確認: " + std::to_wstring(mismatched) + L" 件\n\n" +
-            L"※ 評価用ラベルのみを保存し、学習データは変更していません。";
-        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 評価",
-                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+        // Successful evaluation is recorded in the operational log above.
+        // Do not show a modal completion dialog for routine bulk labeling.
     } catch (...) {
         operational_log("ERROR", std::string("evaluation labeling callback failed label=") + expected);
         MessageBoxW(nullptr, L"評価ラベルの登録中に予期しないエラーが発生しました。",
@@ -530,11 +720,137 @@ void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
     evaluate_selected_messages(true);
 }
 
+// Re-run the classifier for already stored selected messages. This is a
+// read-only operation: it does not train, relabel, move, delete, or rewrite mail.
+void reclassify_selected_messages() {
+    std::vector<std::string> messages;
+    std::filesystem::path ini;
+    int dbl_provider = 0;
+    bool dbl_enabled = false;
+    std::string dqs_key;
+    try {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (!g_pipeline && !initialize_plugin()) {
+                MessageBoxW(nullptr, L"判定エンジンを初期化できませんでした。",
+                            L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+                return;
+            }
+            if (!g_becky_get_next_mail || !g_becky_get_source || !g_becky_free) {
+                MessageBoxW(nullptr, L"Becky!のメール取得APIを利用できません。",
+                            L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+                return;
+            }
+            int position = -1;
+            for (std::size_t guard = 0; guard < 10000; ++guard) {
+                std::array<char, 1024> mail_id{};
+                const int next = g_becky_get_next_mail(position, mail_id.data(),
+                    static_cast<int>(mail_id.size()), TRUE);
+                if (next == -1) break;
+                position = next;
+                if (mail_id[0] == '\0') continue;
+                LPSTR source = g_becky_get_source(mail_id.data());
+                if (!source) continue;
+                const void* terminator = std::memchr(source, '\0', kMaxMessageBytes + 1);
+                if (terminator) messages.emplace_back(source,
+                    static_cast<const char*>(terminator) - source);
+                g_becky_free(source);
+            }
+            ini = g_data_dir / L"settings.ini";
+            dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+            dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+            if (dbl_enabled && dbl_provider == 2) dqs_key = read_spamhaus_dqs_key(ini);
+        }
+
+        if (messages.empty()) {
+            if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
+            MessageBoxW(nullptr, L"再判定するメールが選択されていません。",
+                        L"Becky AntiSpam - 再判定", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        std::size_t spam = 0, review = 0, ham = 0, failed = 0, lookup_incomplete = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        for (const auto& raw : messages) {
+            beckyas::ParsedMail parsed;
+            beckyas::Result result;
+            std::string error;
+            bool analyzed = false;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (g_pipeline) analyzed = g_pipeline->analyze(raw, parsed, result, &error);
+            }
+            if (!analyzed) {
+                ++failed;
+                continue;
+            }
+
+            if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+                const auto hosts = beckyas::extract_dbl_url_hosts(
+                    parsed.message.body + "\n" + parsed.message.html_source, 20);
+                if (!hosts.empty()) {
+                    if (dbl_provider == 2 && dqs_key.empty()) {
+                        ++lookup_incomplete;
+                    } else {
+                        const auto now = std::chrono::steady_clock::now();
+                        const auto remaining = now < deadline
+                            ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
+                            : 0;
+                        if (remaining > 0) {
+                            const auto dbl = beckyas::check_spamhaus_dbl(
+                                hosts, dbl_provider, dqs_key,
+                                static_cast<unsigned int>(remaining));
+                            if (dbl.force_spam) result.verdict = beckyas::Verdict::Spam;
+                            if (dbl.score > 0) {
+                                result.score = (std::min)(100, result.score + dbl.score);
+                                if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
+                                else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                                    result.verdict = beckyas::Verdict::Review;
+                            }
+                            if (dbl.lookup_errors > 0 || dbl.timed_out) ++lookup_incomplete;
+                        } else {
+                            ++lookup_incomplete;
+                        }
+                    }
+                }
+            }
+
+            if (result.verdict == beckyas::Verdict::Spam) ++spam;
+            else if (result.verdict == beckyas::Verdict::Review) ++review;
+            else ++ham;
+        }
+        if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
+
+        const std::wstring summary =
+            L"選択メール: " + std::to_wstring(messages.size()) + L" 件\r\n" +
+            L"迷惑メール (Spam): " + std::to_wstring(spam) + L" 件\r\n" +
+            L"要確認 (Review): " + std::to_wstring(review) + L" 件\r\n" +
+            L"正常 (Ham): " + std::to_wstring(ham) + L" 件\r\n" +
+            L"判定エラー: " + std::to_wstring(failed) + L" 件\r\n" +
+            L"DBL照会未完了: " + std::to_wstring(lookup_incomplete) + L" 件\r\n\r\n" +
+            L"メールの移動・削除・学習・内容変更は行っていません。";
+        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 再判定",
+                    MB_OK | ((failed || lookup_incomplete) ? MB_ICONWARNING : MB_ICONINFORMATION));
+    } catch (...) {
+        if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
+        operational_log("ERROR", "manual reclassification callback failed");
+        MessageBoxW(nullptr, L"選択メールの再判定中にエラーが発生しました。",
+                    L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+    }
+}
+
+void CALLBACK menu_reclassify(HWND, LPARAM) {
+    reclassify_selected_messages();
+}
+
 } // namespace
 
 
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(instance);
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(instance);
+        set_plugin_module_instance(instance);
+    }
     return TRUE;
 }
 
@@ -547,6 +863,8 @@ int WINAPI BKC_OnStart() {
     return 0;
 }
 int WINAPI BKC_OnExit() {
+    stop_ai_worker();
+    beckyas::shutdown_spamhaus_dns();
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
         operational_log("INFO", "shutdown");
@@ -577,9 +895,14 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
         "Evaluate selected messages as Ham (without training)", type, menu_evaluate_ham);
     const UINT evaluate_spam_id = g_becky_register_command(
         "Evaluate selected messages as Spam (without training)", type, menu_evaluate_spam);
+    const UINT reclassify_id = g_becky_register_command(
+        "Reclassify selected messages", type, menu_reclassify);
 
-    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id) return 0;
+    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id && !reclassify_id) return 0;
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (reclassify_id) {
+        AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(reclassify_id), L"迷惑メールか再判定");
+    }
     if (ham_id) {
         const std::wstring label = std::wstring(L"正常メールとして学習 (") +
             static_cast<wchar_t>(g_ham_key) + L")";
@@ -632,7 +955,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         }
         if (source.empty() || source.size() > kMaxMessageBytes) return 0;
 
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::unique_lock<std::mutex> lock(g_mutex);
         if (!g_pipeline && !initialize_plugin()) {
             operational_log("ERROR", "filter annotation skipped: pipeline unavailable");
             return 0;
@@ -649,22 +972,95 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             operational_log("ERROR", "filter analysis failed: " + error);
             return 0;
         }
+        const auto& model_snapshot = g_pipeline->model();
+        const auto ham_samples_snapshot = model_snapshot.ham_samples();
+        const auto spam_samples_snapshot = model_snapshot.spam_samples();
+
+        const auto ini = g_data_dir / L"settings.ini";
+        const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+        const bool dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+        const bool ai_shadow_enabled =
+            GetPrivateProfileIntW(L"ai", L"shadow_enabled", 0, ini.c_str()) != 0;
+        lock.unlock(); // Never hold the pipeline mutex while waiting for DNS or local AI.
+
+        // Optional shadow evaluation: the AI result is diagnostic only and can
+        // never alter the production verdict. No message content is logged.
+        if (ai_shadow_enabled) {
+            const bool worker_started = ensure_ai_worker();
+            beckyas::ai::Client ai_client(std::chrono::milliseconds(1000));
+            beckyas::ai::Classification ai_result;
+            std::string ai_error;
+            const bool ai_ok = worker_started && ai_client.classify(
+                parsed.message.subject, parsed.message.body, ai_result, &ai_error);
+            if (!worker_started) ai_error = "AI worker could not be started";
+            const char* ai_status = ai_ok
+                ? (ai_result.status == beckyas::ai::Status::Ok ? "ok" :
+                   ai_result.status == beckyas::ai::Status::ModelNotReady ? "model_not_ready" :
+                   ai_result.status == beckyas::ai::Status::InvalidRequest ? "invalid_request" :
+                   "worker_error")
+                : "unavailable";
+            operational_log(ai_ok && (ai_result.status == beckyas::ai::Status::ModelNotReady ||
+                                      ai_result.status == beckyas::ai::Status::Ok) ? "INFO" : "WARN",
+                std::string("ai shadow status=") + ai_status +
+                (ai_error.empty() ? "" : std::string(" detail=") + ai_error) +
+                " production_verdict_unchanged=yes");
+        }
+
+        beckyas::SpamhausDblSummary dbl;
+        if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+            const auto url_text = parsed.message.body + "\n" + parsed.message.html_source;
+            const auto hosts = beckyas::extract_dbl_url_hosts(url_text, 20);
+            if (!hosts.empty()) {
+                auto key = dbl_provider == 2
+                    ? read_spamhaus_dqs_key(ini) : std::string{};
+                if (dbl_provider == 2 && key.empty()) {
+                    dbl.lookup_errors = 1; // Missing/invalid DPAPI key: fail open.
+                } else {
+                    dbl = beckyas::check_spamhaus_dbl(hosts, dbl_provider, key, 1500);
+                }
+                if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+                if (dbl.force_spam) {
+                    result.verdict = beckyas::Verdict::Spam;
+                    result.findings.push_back({"spamhaus.dbl.force_spam", 0,
+                        "Spamhaus DBLのブロック対象ドメインに一致"});
+                }
+                if (dbl.score > 0) {
+                    result.score = (std::min)(100, result.score + dbl.score);
+                    if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
+                    else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                        result.verdict = beckyas::Verdict::Review;
+                    result.findings.push_back({"spamhaus.dbl.abused_legitimate",
+                        dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
+                }
+            }
+        }
+        lock.lock();
+
+
+        test_log("INFO", std::string("spamhaus-dbl queried=") +
+            std::to_string(dbl.queried) +
+            " strict_hits=" + std::to_string(dbl.strict_hits) +
+            " abused_legitimate_hits=" + std::to_string(dbl.abused_legit_hits) +
+            " lookup_errors=" + std::to_string(dbl.lookup_errors) +
+            " timeout=" + (dbl.timed_out ? "yes" : "no") +
+            " score_added=" + std::to_string(dbl.score));
 
         // Detailed diagnostics intentionally contain classifier metadata only.
         // Never log sender, subject, headers, body, tokens, or raw message data.
         const char* verdict_name = result.verdict == beckyas::Verdict::Spam ? "Spam" :
             result.verdict == beckyas::Verdict::Review ? "Review" : "Ham";
-        const auto& model = g_pipeline->model();
         const auto bayes_percent = static_cast<int>(
             result.bayes_probability * 100.0 + 0.5);
         const auto parsed_url_count = diagnostic_url_count(
-            parsed.message.subject + "\n" + parsed.message.headers + "\n" + parsed.message.body);
+            parsed.message.subject + "\n" + parsed.message.headers + "\n" +
+            parsed.message.body + "\n" + parsed.message.html_source);
         test_log("INFO", std::string("parse-metadata source_bytes=") +
             std::to_string(parsed.source_bytes) +
             " header_count=" + std::to_string(parsed.headers.size()) +
             " subject_bytes=" + std::to_string(parsed.message.subject.size()) +
             " classifier_header_bytes=" + std::to_string(parsed.message.headers.size()) +
             " body_bytes=" + std::to_string(parsed.message.body.size()) +
+            " html_source_bytes=" + std::to_string(parsed.message.html_source.size()) +
             " url_count=" + std::to_string(parsed_url_count) +
             " mime_parts=" + std::to_string(parsed.mime_parts) +
             " attachments=" + std::to_string(parsed.attachments.size()) +
@@ -691,8 +1087,8 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
                 std::to_string(result.bayes_correlation.evidence_log_odds) +
             " bayes_corr_features=" + std::to_string(result.bayes_correlation.features) +
             " bayes_corr_scale=" + std::to_string(result.bayes_correlation.adjustment_scale) +
-            " ham_samples=" + std::to_string(model.ham_samples()) +
-            " spam_samples=" + std::to_string(model.spam_samples()) +
+            " ham_samples=" + std::to_string(ham_samples_snapshot) +
+            " spam_samples=" + std::to_string(spam_samples_snapshot) +
             " findings=" + std::to_string(result.findings.size()));
         for (const auto& finding : result.findings) {
             test_log("INFO", std::string("finding rule=") + finding.rule +
@@ -788,8 +1184,10 @@ int WINAPI BKC_OnKeyDispatch(HWND target, int key, int shift) {
         (focus == list_window || IsChild(list_window, focus));
     if (!(target == list_window || list_has_focus)) return 0;
 
-    train_selected_messages(key == g_spam_key, "keyboard");
-    return 1; // Suppress Becky!'s subsequent command for this key.
+    // Keyboard judgment records the user's Ham/Spam label for evaluation only.
+    // It deliberately does not alter the Bayes training corpus.
+    evaluate_selected_messages(key == g_spam_key);
+    return 1; // Suppress the host's subsequent command for this key.
 }
 
 int WINAPI BKC_OnOpenMail(LPCSTR) {
