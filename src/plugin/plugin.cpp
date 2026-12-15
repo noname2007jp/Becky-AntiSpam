@@ -25,6 +25,7 @@
 #include <cctype>
 #include <unordered_map>
 #include <array>
+#include <chrono>
 
 int show_plugin_setup(HWND);
 void set_plugin_module_instance(HINSTANCE);
@@ -63,7 +64,7 @@ BeckyGetNextMailFn g_becky_get_next_mail = nullptr;
 BeckyGetSourceFn g_becky_get_source = nullptr;
 BeckyFreeFn g_becky_free = nullptr;
 BeckyRegisterCommandFn g_becky_register_command = nullptr;
-int g_ham_key = 'H';
+int g_ham_key = 'A';
 int g_spam_key = 'S';
 constexpr int kActionAddHeader = 8;
 constexpr int kFilterPass = 1;
@@ -250,8 +251,8 @@ bool initialize_plugin() {
     }
 
     const auto ini = g_data_dir / L"settings.ini";
-    wchar_t ham_key[8] = L"H", spam_key[8] = L"S";
-    GetPrivateProfileStringW(L"review", L"ham_key", L"H", ham_key, 8, ini.c_str());
+    wchar_t ham_key[8] = L"A", spam_key[8] = L"S";
+    GetPrivateProfileStringW(L"review", L"ham_key", L"A", ham_key, 8, ini.c_str());
     GetPrivateProfileStringW(L"review", L"spam_key", L"S", spam_key, 8, ini.c_str());
     g_ham_key = (ham_key[0] >= L'a' && ham_key[0] <= L'z')
         ? ham_key[0] - L'a' + L'A' : ham_key[0];
@@ -604,6 +605,125 @@ void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
     evaluate_selected_messages(true);
 }
 
+// Re-run the classifier for already stored selected messages. This is a
+// read-only operation: it does not train, relabel, move, delete, or rewrite mail.
+void reclassify_selected_messages() {
+    std::vector<std::string> messages;
+    std::filesystem::path ini;
+    int dbl_provider = 0;
+    bool dbl_enabled = false;
+    std::string dqs_key;
+    try {
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            if (!g_pipeline && !initialize_plugin()) {
+                MessageBoxW(nullptr, L"判定エンジンを初期化できませんでした。",
+                            L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+                return;
+            }
+            if (!g_becky_get_next_mail || !g_becky_get_source || !g_becky_free) {
+                MessageBoxW(nullptr, L"Becky!のメール取得APIを利用できません。",
+                            L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+                return;
+            }
+            int position = -1;
+            for (std::size_t guard = 0; guard < 10000; ++guard) {
+                std::array<char, 1024> mail_id{};
+                const int next = g_becky_get_next_mail(position, mail_id.data(),
+                    static_cast<int>(mail_id.size()), TRUE);
+                if (next == -1) break;
+                position = next;
+                if (mail_id[0] == '\0') continue;
+                LPSTR source = g_becky_get_source(mail_id.data());
+                if (!source) continue;
+                const void* terminator = std::memchr(source, '\0', kMaxMessageBytes + 1);
+                if (terminator) messages.emplace_back(source,
+                    static_cast<const char*>(terminator) - source);
+                g_becky_free(source);
+            }
+            ini = g_data_dir / L"settings.ini";
+            dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
+            dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+            if (dbl_enabled && dbl_provider == 2) dqs_key = read_spamhaus_dqs_key(ini);
+        }
+
+        if (messages.empty()) {
+            MessageBoxW(nullptr, L"再判定するメールが選択されていません。",
+                        L"Becky AntiSpam - 再判定", MB_OK | MB_ICONINFORMATION);
+            return;
+        }
+
+        std::size_t spam = 0, review = 0, ham = 0, failed = 0;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        for (const auto& raw : messages) {
+            beckyas::ParsedMail parsed;
+            beckyas::Result result;
+            std::string error;
+            bool analyzed = false;
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (g_pipeline) analyzed = g_pipeline->analyze(raw, parsed, result, &error);
+            }
+            if (!analyzed) {
+                ++failed;
+                continue;
+            }
+
+            if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+                const auto hosts = beckyas::extract_dbl_url_hosts(
+                    parsed.message.body + "\n" + parsed.message.html_source, 20);
+                if (!hosts.empty()) {
+                    if (dbl_provider == 2 && dqs_key.empty()) {
+                        ++failed;
+                    } else {
+                        const auto now = std::chrono::steady_clock::now();
+                        const auto remaining = now < deadline
+                            ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
+                            : 0;
+                        if (remaining > 0) {
+                            const auto dbl = beckyas::check_spamhaus_dbl(
+                                hosts, dbl_provider, dqs_key,
+                                static_cast<unsigned int>(remaining));
+                            if (dbl.force_spam) result.verdict = beckyas::Verdict::Spam;
+                            if (dbl.score > 0) {
+                                result.score = (std::min)(100, result.score + dbl.score);
+                                if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
+                                else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                                    result.verdict = beckyas::Verdict::Review;
+                            }
+                            if (dbl.lookup_errors > 0) failed += dbl.lookup_errors;
+                        }
+                    }
+                }
+            }
+
+            if (result.verdict == beckyas::Verdict::Spam) ++spam;
+            else if (result.verdict == beckyas::Verdict::Review) ++review;
+            else ++ham;
+        }
+        if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
+
+        const std::wstring summary =
+            L"選択メール: " + std::to_wstring(messages.size()) + L" 件\r\n" +
+            L"迷惑メール (Spam): " + std::to_wstring(spam) + L" 件\r\n" +
+            L"要確認 (Review): " + std::to_wstring(review) + L" 件\r\n" +
+            L"正常 (Ham): " + std::to_wstring(ham) + L" 件\r\n" +
+            L"判定エラー・未確認: " + std::to_wstring(failed) + L" 件\r\n\r\n" +
+            L"メールの移動・削除・学習・内容変更は行っていません。";
+        MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 再判定",
+                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+    } catch (...) {
+        if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
+        operational_log("ERROR", "manual reclassification callback failed");
+        MessageBoxW(nullptr, L"選択メールの再判定中にエラーが発生しました。",
+                    L"Becky AntiSpam - 再判定", MB_OK | MB_ICONERROR);
+    }
+}
+
+void CALLBACK menu_reclassify(HWND, LPARAM) {
+    reclassify_selected_messages();
+}
+
 } // namespace
 
 
@@ -655,9 +775,14 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
         "Evaluate selected messages as Ham (without training)", type, menu_evaluate_ham);
     const UINT evaluate_spam_id = g_becky_register_command(
         "Evaluate selected messages as Spam (without training)", type, menu_evaluate_spam);
+    const UINT reclassify_id = g_becky_register_command(
+        "Reclassify selected messages", type, menu_reclassify);
 
-    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id) return 0;
+    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id && !reclassify_id) return 0;
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    if (reclassify_id) {
+        AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(reclassify_id), L"迷惑メールか再判定");
+    }
     if (ham_id) {
         const std::wstring label = std::wstring(L"正常メールとして学習 (") +
             static_cast<wchar_t>(g_ham_key) + L")";
@@ -914,8 +1039,10 @@ int WINAPI BKC_OnKeyDispatch(HWND target, int key, int shift) {
         (focus == list_window || IsChild(list_window, focus));
     if (!(target == list_window || list_has_focus)) return 0;
 
-    train_selected_messages(key == g_spam_key, "keyboard");
-    return 1; // Suppress Becky!'s subsequent command for this key.
+    // Keyboard judgment records the user's Ham/Spam label for evaluation only.
+    // It deliberately does not alter the Bayes training corpus.
+    evaluate_selected_messages(key == g_spam_key);
+    return 1; // Suppress the host's subsequent command for this key.
 }
 
 int WINAPI BKC_OnOpenMail(LPCSTR) {
