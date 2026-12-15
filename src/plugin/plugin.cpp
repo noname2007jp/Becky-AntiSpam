@@ -49,6 +49,8 @@ struct LogSettings {
     bool test_mode = false;
 };
 std::mutex g_mutex;
+std::mutex g_ai_worker_mutex;
+HANDLE g_ai_worker_process = nullptr;
 std::unique_ptr<beckyas::SqliteStore> g_store;
 std::unique_ptr<beckyas::MailPipeline> g_pipeline;
 std::filesystem::path g_data_dir, g_audit_log, g_debug_log;
@@ -169,6 +171,78 @@ std::string read_spamhaus_dqs_key(const std::filesystem::path& ini) {
         return {};
     SecureZeroMemory(plain.data(), plain.size() * sizeof(wchar_t));
     return result;
+}
+
+bool ensure_ai_worker() {
+    std::lock_guard<std::mutex> guard(g_ai_worker_mutex);
+    if (g_ai_worker_process) {
+        const DWORD state = WaitForSingleObject(g_ai_worker_process, 0);
+        if (state == WAIT_TIMEOUT) return true;
+        CloseHandle(g_ai_worker_process);
+        g_ai_worker_process = nullptr;
+        operational_log("WARN", "AI worker process had exited; restarting");
+    }
+
+    HMODULE plugin_module = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(&ensure_ai_worker),
+                            &plugin_module) || !plugin_module) {
+        operational_log("WARN", "AI worker startup failed: plugin module path unavailable");
+        return false;
+    }
+
+    std::array<wchar_t, 32768> module_path{};
+    const DWORD length = GetModuleFileNameW(plugin_module, module_path.data(),
+                                             static_cast<DWORD>(module_path.size()));
+    if (length == 0 || length >= module_path.size()) {
+        operational_log("WARN", "AI worker startup failed: plugin path could not be read");
+        return false;
+    }
+
+    const auto worker_path =
+        std::filesystem::path(module_path.data()).parent_path() / L"AntiSpamAI.exe";
+    if (!std::filesystem::exists(worker_path)) {
+        operational_log("WARN", "AI worker executable is missing beside plugin DLL");
+        return false;
+    }
+
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    const BOOL created = CreateProcessW(
+        worker_path.c_str(), nullptr, nullptr, nullptr, FALSE,
+        CREATE_NO_WINDOW, nullptr, worker_path.parent_path().c_str(),
+        &startup, &process);
+    if (!created) {
+        operational_log("WARN", std::string("AI worker startup failed win32_error=") +
+            std::to_string(GetLastError()));
+        return false;
+    }
+    CloseHandle(process.hThread);
+    g_ai_worker_process = process.hProcess;
+    operational_log("INFO", "AI worker process started");
+    return true;
+}
+
+void stop_ai_worker() noexcept {
+    std::lock_guard<std::mutex> guard(g_ai_worker_mutex);
+    if (!g_ai_worker_process) return;
+
+    beckyas::ai::Client client(std::chrono::milliseconds(500));
+    std::string error;
+    if (!client.shutdown(&error)) {
+        operational_log("WARN", std::string("AI worker graceful shutdown failed: ") + error);
+    }
+    const DWORD wait = WaitForSingleObject(g_ai_worker_process, 2000);
+    if (wait == WAIT_TIMEOUT) {
+        operational_log("WARN", "AI worker did not exit after shutdown request; terminating");
+        TerminateProcess(g_ai_worker_process, 1);
+        WaitForSingleObject(g_ai_worker_process, 1000);
+    }
+    CloseHandle(g_ai_worker_process);
+    g_ai_worker_process = nullptr;
+    operational_log("INFO", "AI worker process stopped");
 }
 
 bool initialize_plugin() {
@@ -789,6 +863,7 @@ int WINAPI BKC_OnStart() {
     return 0;
 }
 int WINAPI BKC_OnExit() {
+    stop_ai_worker();
     beckyas::shutdown_spamhaus_dns();
     try {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -911,11 +986,13 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         // Optional shadow evaluation: the AI result is diagnostic only and can
         // never alter the production verdict. No message content is logged.
         if (ai_shadow_enabled) {
-            beckyas::ai::Client ai_client(std::chrono::milliseconds(500));
+            const bool worker_started = ensure_ai_worker();
+            beckyas::ai::Client ai_client(std::chrono::milliseconds(1000));
             beckyas::ai::Classification ai_result;
             std::string ai_error;
-            const bool ai_ok = ai_client.classify(
+            const bool ai_ok = worker_started && ai_client.classify(
                 parsed.message.subject, parsed.message.body, ai_result, &ai_error);
+            if (!worker_started) ai_error = "AI worker could not be started";
             const char* ai_status = ai_ok
                 ? (ai_result.status == beckyas::ai::Status::Ok ? "ok" :
                    ai_result.status == beckyas::ai::Status::ModelNotReady ? "model_not_ready" :
