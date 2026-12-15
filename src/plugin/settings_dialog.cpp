@@ -76,8 +76,8 @@ std::wstring unprotect_key(const std::wstring& encoded) {
 }
 void load() {
     check(g_log,L"logging",L"enabled",1); check(g_test,L"test_mode",L"enabled",0);
-    wchar_t ham[8]=L"H", spam[8]=L"S", key[128]{};
-    GetPrivateProfileStringW(L"review",L"ham_key",L"H",ham,8,g_ini.c_str());
+    wchar_t ham[8]=L"A", spam[8]=L"S", key[128]{};
+    GetPrivateProfileStringW(L"review",L"ham_key",L"A",ham,8,g_ini.c_str());
     GetPrivateProfileStringW(L"review",L"spam_key",L"S",spam,8,g_ini.c_str());
     SetWindowTextW(g_ham_key,ham); SetWindowTextW(g_spam_key,spam);
     check(g_header,L"header_check",L"enabled",0);
@@ -161,7 +161,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_test=control(hwnd,L"BUTTON",L"詳細テストログを出力する（test-detail.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,84,420,22,kTestId);
         control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,452,78);
         control(hwnd,L"STATIC",L"正常：",0,30,166,60,22);
-        g_ham_key=control(hwnd,L"EDIT",L"H",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
+        g_ham_key=control(hwnd,L"EDIT",L"A",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
         control(hwnd,L"STATIC",L"迷惑：",0,170,166,60,22);
         g_spam_key=control(hwnd,L"EDIT",L"S",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,228,163,38,23,kSpamKeyId);
         control(hwnd,L"BUTTON",L"ヘッダー解析",BS_GROUPBOX,16,226,452,144);
