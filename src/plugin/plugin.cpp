@@ -648,12 +648,13 @@ void reclassify_selected_messages() {
         }
 
         if (messages.empty()) {
+            if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
             MessageBoxW(nullptr, L"再判定するメールが選択されていません。",
                         L"Becky AntiSpam - 再判定", MB_OK | MB_ICONINFORMATION);
             return;
         }
 
-        std::size_t spam = 0, review = 0, ham = 0, failed = 0;
+        std::size_t spam = 0, review = 0, ham = 0, failed = 0, lookup_incomplete = 0;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
         for (const auto& raw : messages) {
             beckyas::ParsedMail parsed;
@@ -674,7 +675,7 @@ void reclassify_selected_messages() {
                     parsed.message.body + "\n" + parsed.message.html_source, 20);
                 if (!hosts.empty()) {
                     if (dbl_provider == 2 && dqs_key.empty()) {
-                        ++failed;
+                        ++lookup_incomplete;
                     } else {
                         const auto now = std::chrono::steady_clock::now();
                         const auto remaining = now < deadline
@@ -691,7 +692,9 @@ void reclassify_selected_messages() {
                                 else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
                                     result.verdict = beckyas::Verdict::Review;
                             }
-                            if (dbl.lookup_errors > 0) failed += dbl.lookup_errors;
+                            if (dbl.lookup_errors > 0 || dbl.timed_out) ++lookup_incomplete;
+                        } else {
+                            ++lookup_incomplete;
                         }
                     }
                 }
@@ -708,7 +711,8 @@ void reclassify_selected_messages() {
             L"迷惑メール (Spam): " + std::to_wstring(spam) + L" 件\r\n" +
             L"要確認 (Review): " + std::to_wstring(review) + L" 件\r\n" +
             L"正常 (Ham): " + std::to_wstring(ham) + L" 件\r\n" +
-            L"判定エラー・未確認: " + std::to_wstring(failed) + L" 件\r\n\r\n" +
+            L"判定エラー: " + std::to_wstring(failed) + L" 件\r\n" +
+            L"DBL照会未完了: " + std::to_wstring(lookup_incomplete) + L" 件\r\n\r\n" +
             L"メールの移動・削除・学習・内容変更は行っていません。";
         MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 再判定",
                     MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
