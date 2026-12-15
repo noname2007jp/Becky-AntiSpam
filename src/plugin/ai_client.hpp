@@ -20,6 +20,7 @@ class Client {
 public:
     explicit Client(std::chrono::milliseconds timeout = std::chrono::milliseconds(500));
     bool ping(Status& status, std::string* error = nullptr) const;
+    bool shutdown(std::string* error = nullptr) const;
     bool classify(const std::string& subject_utf8,
                   const std::string& body_utf8,
                   Classification& result,
