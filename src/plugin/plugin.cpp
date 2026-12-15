@@ -274,12 +274,12 @@ bool initialize_plugin() {
     std::wstring scoring_section = L"scoring.profile.";
     scoring_section += scoring_profile;
     classifier_settings.review_threshold = std::clamp(
-        GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str()), 0, 99);
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str())), 0, 99);
     classifier_settings.spam_threshold = std::clamp(
-        GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str()),
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str())),
         classifier_settings.review_threshold + 1, 100);
     classifier_settings.bayes_max_score = std::clamp(
-        GetPrivateProfileIntW(scoring_section.c_str(), L"bayes_max_score", 40, ini.c_str()), 0, 100);
+        static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"bayes_max_score", 40, ini.c_str())), 0, 100);
     struct ScoreSetting { const char* id; const wchar_t* key; int fallback; };
     static constexpr ScoreSetting score_settings[] = {
         {"auth.spf_fail", L"spf_fail", 25}, {"auth.dkim_fail", L"dkim_fail", 20},
@@ -304,7 +304,7 @@ bool initialize_plugin() {
     };
     for (const auto& item : score_settings) {
         const int value = std::clamp(
-            GetPrivateProfileIntW(scoring_section.c_str(), item.key, item.fallback, ini.c_str()), 0, 100);
+            static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), item.key, item.fallback, ini.c_str())), 0, 100);
         classifier_settings.score_weights[item.id] = value;
     }
     classifier_settings.enable_header_analysis =
