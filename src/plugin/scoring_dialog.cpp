@@ -330,7 +330,7 @@ void show_scoring_settings(HINSTANCE instance, HWND owner, const std::wstring& d
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = proc;
         wc.hInstance = g_instance;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
         wc.lpszClassName = class_name;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
