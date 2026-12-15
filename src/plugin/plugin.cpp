@@ -10,6 +10,7 @@
 #include "sha256.hpp"
 #include "spamhaus_dbl.hpp"
 #include "spamhaus_dns.hpp"
+#include "ai_client.hpp"
 
 #include <cstdio>
 #include <fstream>
@@ -903,7 +904,30 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         const auto ini = g_data_dir / L"settings.ini";
         const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
         const bool dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
-        lock.unlock(); // Never hold the pipeline mutex while waiting for DNS.
+        const bool ai_shadow_enabled =
+            GetPrivateProfileIntW(L"ai", L"shadow_enabled", 0, ini.c_str()) != 0;
+        lock.unlock(); // Never hold the pipeline mutex while waiting for DNS or local AI.
+
+        // Optional shadow evaluation: the AI result is diagnostic only and can
+        // never alter the production verdict. No message content is logged.
+        if (ai_shadow_enabled) {
+            beckyas::ai::Client ai_client(std::chrono::milliseconds(500));
+            beckyas::ai::Classification ai_result;
+            std::string ai_error;
+            const bool ai_ok = ai_client.classify(
+                parsed.message.subject, parsed.message.body, ai_result, &ai_error);
+            const char* ai_status = ai_ok
+                ? (ai_result.status == beckyas::ai::Status::Ok ? "ok" :
+                   ai_result.status == beckyas::ai::Status::ModelNotReady ? "model_not_ready" :
+                   ai_result.status == beckyas::ai::Status::InvalidRequest ? "invalid_request" :
+                   "worker_error")
+                : "unavailable";
+            operational_log(ai_ok && (ai_result.status == beckyas::ai::Status::ModelNotReady ||
+                                      ai_result.status == beckyas::ai::Status::Ok) ? "INFO" : "WARN",
+                std::string("ai shadow status=") + ai_status +
+                (ai_error.empty() ? "" : std::string(" detail=") + ai_error) +
+                " production_verdict_unchanged=yes");
+        }
 
         beckyas::SpamhausDblSummary dbl;
         if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
