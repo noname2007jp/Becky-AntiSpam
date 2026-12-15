@@ -164,6 +164,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_ham_key=control(hwnd,L"EDIT",L"A",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
         control(hwnd,L"STATIC",L"迷惑：",0,170,166,60,22);
         g_spam_key=control(hwnd,L"EDIT",L"S",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,228,163,38,23,kSpamKeyId);
+        control(hwnd,L"STATIC",L"メール一覧で選択後に押すと、学習せず評価ラベルを登録",0,30,190,420,18);
         control(hwnd,L"BUTTON",L"ヘッダー解析",BS_GROUPBOX,16,226,452,144);
         g_header=control(hwnd,L"BUTTON",L"ヘッダー解析を有効にする",BS_AUTOCHECKBOX|WS_TABSTOP,30,247,420,22,kHeaderId);
         g_spf=control(hwnd,L"BUTTON",L"SPF",BS_AUTOCHECKBOX|WS_TABSTOP,42,274,75,22,kSpfId);
