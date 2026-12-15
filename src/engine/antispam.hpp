@@ -31,6 +31,9 @@ struct BrandRule {
 struct Settings {
     int spam_threshold = 60;
     int review_threshold = 30;
+    int bayes_max_score = 40;
+    // Optional per-rule score overrides. Missing entries use recommended defaults.
+    std::unordered_map<std::string, int> score_weights;
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
     bool enable_header_analysis = true;

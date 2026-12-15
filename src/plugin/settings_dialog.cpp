@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <string>
 #include <shellapi.h>
 
 #include <string>
@@ -9,12 +10,14 @@
 #include <wincrypt.h>
 #include "data_paths.hpp"
 
+void show_scoring_settings(HINSTANCE instance, HWND owner, const std::wstring& directory);
+
 namespace {
 constexpr int kLogId = 7101, kTestId = 7102, kSaveId = 7103, kCloseId = 7104;
 constexpr int kFolderId = 7105, kMigrationId = 7108, kHamKeyId = 7109, kSpamKeyId = 7110;
 constexpr int kHeaderId = 7111, kSpfId = 7112, kDkimId = 7113, kDmarcId = 7114;
 constexpr int kReceivedId = 7115, kIdentityId = 7116, kIpDbId = 7117, kDomainDbId = 7118;
-constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122;
+constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122, kScoringId = 7123;
 
 HINSTANCE g_plugin_instance = nullptr;
 volatile LONG g_create_stage = 0; // 0=before WM_NCCREATE, 1=WM_NCCREATE, 2=WM_CREATE, 3=WM_CREATE completed
@@ -190,13 +193,15 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,555,420,18);
         control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,580,135,24,kFolderId);
         control(hwnd,L"BUTTON",L"移行方法",BS_PUSHBUTTON|WS_TABSTOP,178,580,110,24,kMigrationId);
-        control(hwnd,L"BUTTON",L"保存",BS_DEFPUSHBUTTON|WS_TABSTOP,300,635,78,26,kSaveId);
-        control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,635,78,26,kCloseId);
+        control(hwnd,L"BUTTON",L"判定基準の調整...",BS_PUSHBUTTON|WS_TABSTOP,30,625,150,26,kScoringId);
+        control(hwnd,L"BUTTON",L"保存",BS_DEFPUSHBUTTON|WS_TABSTOP,300,675,78,26,kSaveId);
+        control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,675,78,26,kCloseId);
         load();
         InterlockedExchange(&g_create_stage, 3);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\n");
         return 0;
     case WM_COMMAND:
+        if(LOWORD(wp)==kScoringId){show_scoring_settings(g_plugin_instance,hwnd,g_dir);return 0;}
         if(LOWORD(wp)==kFolderId){ShellExecuteW(hwnd,L"open",g_dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
         if(LOWORD(wp)==kMigrationId){show_migration(hwnd);return 0;}
         if(LOWORD(wp)==kSaveId){
@@ -236,7 +241,7 @@ void CALLBACK show_settings(HWND owner, LPARAM) {
     InterlockedExchange(&g_create_stage, 0);
     OutputDebugStringA(IsWindow(owner) ? "BeckyAntiSpam: settings owner HWND is valid.\n" : "BeckyAntiSpam: settings owner HWND is null or invalid.\n");
     g_window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Becky AntiSpam - 設定",
-        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,710,owner,nullptr,g_plugin_instance,nullptr);
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,750,owner,nullptr,g_plugin_instance,nullptr);
     if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
     else {
         const DWORD error=GetLastError();

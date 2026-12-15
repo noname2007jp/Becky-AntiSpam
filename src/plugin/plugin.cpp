@@ -267,6 +267,46 @@ bool initialize_plugin() {
     g_store = std::make_unique<beckyas::SqliteStore>(db_utf8);
     beckyas::Settings classifier_settings;
     classifier_settings.brand_rules = std::move(brand_rules);
+    // Load the selected scoring profile. Recommended uses the engine defaults.
+    wchar_t scoring_profile[64] = L"Recommended";
+    GetPrivateProfileStringW(L"scoring", L"active_profile", L"Recommended",
+        scoring_profile, static_cast<DWORD>(std::size(scoring_profile)), ini.c_str());
+    std::wstring scoring_section = L"scoring.profile.";
+    scoring_section += scoring_profile;
+    classifier_settings.review_threshold = std::clamp(
+        GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str()), 0, 99);
+    classifier_settings.spam_threshold = std::clamp(
+        GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str()),
+        classifier_settings.review_threshold + 1, 100);
+    classifier_settings.bayes_max_score = std::clamp(
+        GetPrivateProfileIntW(scoring_section.c_str(), L"bayes_max_score", 40, ini.c_str()), 0, 100);
+    struct ScoreSetting { const char* id; const wchar_t* key; int fallback; };
+    static constexpr ScoreSetting score_settings[] = {
+        {"auth.spf_fail", L"spf_fail", 25}, {"auth.dkim_fail", L"dkim_fail", 20},
+        {"auth.dmarc_fail", L"dmarc_fail", 25},
+        {"header.return_path_mismatch", L"return_path_mismatch", 10},
+        {"header.reply_to_mismatch", L"reply_to_mismatch", 5},
+        {"brand.domain_mismatch.single", L"brand_domain_mismatch_single", 30},
+        {"brand.domain_mismatch.both", L"brand_domain_mismatch_both", 35},
+        {"brand.lookalike_domain", L"brand_lookalike_domain", 15},
+        {"brand.url_domain_mismatch", L"brand_url_domain_mismatch", 15},
+        {"content.account_lure", L"account_lure", 10},
+        {"content.payment_lure", L"payment_lure", 10},
+        {"content.delivery_lure", L"delivery_lure", 10},
+        {"content.urgency", L"urgency", 5},
+        {"content.lure_with_url", L"lure_with_url", 10},
+        {"content.generic_lure_url", L"generic_lure_url", 22},
+        {"content.call_to_action_url", L"call_to_action_url", 8},
+        {"url.ip_literal", L"url_ip_literal", 20},
+        {"url.punycode", L"url_punycode", 10},
+        {"url.shortener", L"url_shortener", 8},
+        {"url.multiple", L"url_multiple", 8}
+    };
+    for (const auto& item : score_settings) {
+        const int value = std::clamp(
+            GetPrivateProfileIntW(scoring_section.c_str(), item.key, item.fallback, ini.c_str()), 0, 100);
+        classifier_settings.score_weights[item.id] = value;
+    }
     classifier_settings.enable_header_analysis =
         GetPrivateProfileIntW(L"header_check", L"enabled", 0, ini.c_str()) != 0;
     classifier_settings.enable_authentication_rules = classifier_settings.enable_header_analysis;

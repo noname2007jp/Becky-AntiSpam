@@ -67,6 +67,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/plugin/plugin.cpp
         src/plugin/spamhaus_dns.cpp
         src/plugin/settings_dialog.cpp
+        src/plugin/scoring_dialog.cpp
         src/plugin/BeckyAntiSpam.def
     )
     target_include_directories(becky_antispam_plugin PRIVATE

@@ -711,6 +711,24 @@ int main() {
     std::filesystem::remove(header_path + "-wal");
     std::filesystem::remove(header_path + "-shm");
 
+    // User-adjustable rule weights and thresholds are applied by the same classifier.
+    {
+        Settings weighted_settings;
+        weighted_settings.score_weights["content.account_lure"] = 42;
+        weighted_settings.review_threshold = 40;
+        weighted_settings.spam_threshold = 80;
+        Filter weighted_filter(weighted_settings);
+        Message weighted_message;
+        weighted_message.subject = "アカウントを停止します";
+        const auto weighted_result = weighted_filter.classify(weighted_message);
+        assert(weighted_result.score == 42);
+        assert(weighted_result.verdict == Verdict::Review);
+        weighted_settings.score_weights["content.account_lure"] = 0;
+        const auto disabled_weight_result = Filter(weighted_settings).classify(weighted_message);
+        assert(disabled_weight_result.score == 0);
+        assert(disabled_weight_result.verdict == Verdict::Ham);
+    }
+
     std::cout << "All Becky AntiSpam engine and storage tests passed.\n";
     return 0;
 }
