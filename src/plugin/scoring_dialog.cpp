@@ -189,7 +189,11 @@ bool write_profile(const std::wstring& name, bool activate) {
 }
 
 bool valid_profile_name(const std::wstring& value) {
-    if (value.empty() || value.size() > 32 || value == L"Recommended") return false;
+    if (value.empty() || value.size() > 32) return false;
+    std::wstring reserved = value;
+    std::transform(reserved.begin(), reserved.end(), reserved.begin(),
+        [](wchar_t c) { return static_cast<wchar_t>(towlower(c)); });
+    if (reserved == L"recommended") return false;
     return std::all_of(value.begin(), value.end(), [](wchar_t c) {
         return c >= 0x20 && c != L'[' && c != L']' && c != L'=';
     });
@@ -273,16 +277,17 @@ LRESULT CALLBACK proc(HWND hwnd, UINT message, WPARAM wp, LPARAM lp) {
         make_control(hwnd, L"STATIC", L"プロファイル名：", 0, 18, 520, 105, 22);
         g_name = make_control(hwnd, L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP,
             128, 517, 230, 25, kProfileName);
+        make_control(hwnd, L"STATIC", L"選択したプロファイルは「現在の設定を保存」で有効化されます。反映にはBecky!の再起動が必要です。", 0, 18, 545, 710, 18);
         make_control(hwnd, L"BUTTON", L"現在の設定を保存", BS_PUSHBUTTON | WS_TABSTOP,
-            18, 565, 145, 30, kSave);
+            18, 570, 145, 30, kSave);
         make_control(hwnd, L"BUTTON", L"名前を付けて保存", BS_PUSHBUTTON | WS_TABSTOP,
-            172, 565, 145, 30, kSaveAs);
+            172, 570, 145, 30, kSaveAs);
         make_control(hwnd, L"BUTTON", L"おすすめに戻す", BS_PUSHBUTTON | WS_TABSTOP,
-            326, 565, 130, 30, kRecommended);
+            326, 570, 130, 30, kRecommended);
         make_control(hwnd, L"BUTTON", L"削除", BS_PUSHBUTTON | WS_TABSTOP,
-            465, 565, 80, 30, kDelete);
+            465, 570, 80, 30, kDelete);
         make_control(hwnd, L"BUTTON", L"閉じる", BS_PUSHBUTTON | WS_TABSTOP,
-            650, 565, 80, 30, kClose);
+            650, 570, 80, 30, kClose);
         populate_profiles();
         load_profile(g_active);
         return 0;
