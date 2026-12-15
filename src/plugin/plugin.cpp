@@ -715,7 +715,7 @@ void reclassify_selected_messages() {
             L"DBL照会未完了: " + std::to_wstring(lookup_incomplete) + L" 件\r\n\r\n" +
             L"メールの移動・削除・学習・内容変更は行っていません。";
         MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 再判定",
-                    MB_OK | (failed ? MB_ICONWARNING : MB_ICONINFORMATION));
+                    MB_OK | ((failed || lookup_incomplete) ? MB_ICONWARNING : MB_ICONINFORMATION));
     } catch (...) {
         if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
         operational_log("ERROR", "manual reclassification callback failed");
