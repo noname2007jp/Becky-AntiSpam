@@ -121,6 +121,17 @@ bool Client::ping(Status& status, std::string* error) const {
     return true;
 }
 
+bool Client::shutdown(std::string* error) const {
+    ResponseHeader response{};
+    std::vector<unsigned char> body;
+    if (!exchange({}, Command::Shutdown, timeout_, response, body, error)) return false;
+    if (response.status != static_cast<std::uint16_t>(Status::Ok) || !body.empty()) {
+        set_error(error, "AI worker rejected shutdown request");
+        return false;
+    }
+    return true;
+}
+
 bool Client::classify(const std::string& subject_utf8,
                       const std::string& body_utf8,
                       Classification& result,
