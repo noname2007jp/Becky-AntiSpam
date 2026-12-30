@@ -2,9 +2,9 @@ name: Windows x86 build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, feature/header-analysis-spamhaus-dbl ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, feature/automatic-evaluation-diagnostics, feature/header-analysis-spamhaus-dbl ]
   workflow_dispatch:
 
 jobs:

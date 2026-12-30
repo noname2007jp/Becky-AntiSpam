@@ -10,9 +10,12 @@ namespace beckyas {
 struct Message {
     std::string from;
     std::string return_path;
+    std::string reply_to;
     std::string subject;
     std::string headers;
     std::string body;
+    // Raw HTML is retained only in memory for URL extraction; never tokenized or persisted.
+    std::string html_source;
     std::string spf_result;
     std::string dkim_result;
     std::string dmarc_result;
@@ -28,8 +31,21 @@ struct BrandRule {
 struct Settings {
     int spam_threshold = 60;
     int review_threshold = 30;
+    int bayes_max_score = 40;
+    // Optional per-rule score overrides. Missing entries use recommended defaults.
+    std::unordered_map<std::string, int> score_weights;
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
+    bool enable_local_lists = true;
+    bool enable_header_analysis = true;
+    bool enable_spf_check = true;
+    bool enable_dkim_check = true;
+    bool enable_dmarc_check = true;
+    bool enable_received_analysis = true;
+    bool enable_identity_analysis = true;
+    std::string trusted_authserv_id;
+    // Exact by hostname on the trusted receiving MTA's Received header.
+    std::string trusted_received_by_host;
     std::vector<BrandRule> brand_rules;
 };
 
@@ -41,8 +57,8 @@ struct Finding {
 
 enum class Verdict { Ham, Review, Spam };
 
-// Experimental correlation-adjusted Bayes estimate. Diagnostic only: it must
-// never affect the active verdict or score until separately validated.
+// Correlation-adjusted Bayes estimate used for active scoring. The raw Naive
+// Bayes probability remains available as a diagnostic comparison.
 struct BayesCorrelationDiagnostics {
     double probability = 0.0;
     double log_odds = 0.0;
@@ -55,7 +71,8 @@ struct BayesCorrelationDiagnostics {
 struct Result {
     Verdict verdict = Verdict::Ham;
     int score = 0;
-    double bayes_probability = 0.0;
+    double bayes_probability = 0.0; // Raw Naive Bayes estimate, retained for diagnostics.
+    double bayes_scoring_probability = 0.0; // Capped correlation-adjusted estimate used for scoring.
     BayesCorrelationDiagnostics bayes_correlation;
     // Privacy-safe diagnostics: booleans/counts only; never retain matched text or domains.
     std::size_t brand_rules_checked = 0;

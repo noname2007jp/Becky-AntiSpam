@@ -1,6 +1,8 @@
 #include "antispam.hpp"
+#include "spamhaus_dbl.hpp"
 #include "sqlite_store.hpp"
 #include "message_parser.hpp"
+#include "received_ip.hpp"
 #include "sha256.hpp"
 #include "tokenizer.hpp"
 #include "mail_pipeline.hpp"
@@ -15,6 +17,98 @@
 using namespace beckyas;
 
 int main() {
+    // Spamhaus DBL answer policy: strict listings force Spam, abused-legitimate
+    // listings add score, and all other/error answers fail open.
+    for (const auto* answer : {"127.0.1.2", "127.0.1.4", "127.0.1.5", "127.0.1.6"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::ForceSpam);
+        assert(policy.score == 0);
+    }
+    for (const auto* answer : {"127.0.1.102", "127.0.1.103", "127.0.1.104",
+                               "127.0.1.105", "127.0.1.106"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::AddScore);
+        assert(policy.score == 20);
+    }
+    for (const auto* answer : {"127.0.1.255", "127.255.255.254", "127.0.0.2", "192.0.2.1"}) {
+        const auto policy = classify_spamhaus_dbl_answer(answer);
+        assert(policy.disposition == DblDisposition::Error);
+        assert(policy.score == 0);
+    }
+    const auto url_hosts = extract_dbl_url_hosts(
+        "https://Example.COM/path www.example.net, http://127.0.0.1/x "
+        "https://user@example.org:8443/a https://[2001:db8::1]/");
+    assert(url_hosts.size() == 3);
+    assert(url_hosts[0] == "example.com");
+    assert(url_hosts[1] == "example.net");
+    assert(url_hosts[2] == "example.org");
+    // Extraction retains the configured 20-host ceiling; DNS lookup
+    // processes this complete list in batches rather than truncating at four.
+    std::string many_urls;
+    many_urls += " https://host0.example.test/path";
+    many_urls += " https://host1.example.test/path";
+    many_urls += " https://host2.example.test/path";
+    many_urls += " https://host3.example.test/path";
+    many_urls += " https://host4.example.test/path";
+    many_urls += " https://host5.example.test/path";
+    many_urls += " https://host6.example.test/path";
+    many_urls += " https://host7.example.test/path";
+    many_urls += " https://host8.example.test/path";
+    many_urls += " https://host9.example.test/path";
+    many_urls += " https://host10.example.test/path";
+    many_urls += " https://host11.example.test/path";
+    many_urls += " https://host12.example.test/path";
+    many_urls += " https://host13.example.test/path";
+    many_urls += " https://host14.example.test/path";
+    many_urls += " https://host15.example.test/path";
+    many_urls += " https://host16.example.test/path";
+    many_urls += " https://host17.example.test/path";
+    many_urls += " https://host18.example.test/path";
+    many_urls += " https://host19.example.test/path";
+    many_urls += " https://host20.example.test/path";
+    many_urls += " https://host21.example.test/path";
+    const auto many_hosts = extract_dbl_url_hosts(many_urls, 20);
+    assert(many_hosts.size() == 20);
+    assert(many_hosts.front() == "host0.example.test");
+    assert(many_hosts.back() == "host19.example.test");
+    assert(make_spamhaus_dbl_query("sub.example.com", 1, "") ==
+           "sub.example.com.dbl.spamhaus.org");
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
+           "sub.example.com.sample-key.dbl.dq.spamhaus.net");
+    for (const auto* answer : {"127.0.0.2", "127.0.0.3", "127.0.0.4",
+                               "127.0.0.9", "127.0.0.10", "127.0.0.11"})
+        assert(is_spamhaus_zen_listing_answer(answer));
+    for (const auto* answer : {"127.0.0.1", "127.0.0.5", "127.0.1.2", "192.0.2.1"})
+        assert(!is_spamhaus_zen_listing_answer(answer));
+    assert(make_spamhaus_zen_query("1.2.3.4", 1, "") ==
+           "4.3.2.1.zen.spamhaus.org");
+    assert(make_spamhaus_zen_query("8.8.8.8", 1, "") ==
+           "8.8.8.8.zen.spamhaus.org");
+    assert(make_spamhaus_zen_query("8.8.8.8", 2, "sample-key") ==
+           "8.8.8.8.sample-key.zen.dq.spamhaus.net");
+    assert(make_spamhaus_zen_query("192.168.1.10", 1, "").empty());
+    assert(make_spamhaus_zen_query("127.0.0.1", 1, "").empty());
+    assert(make_spamhaus_zen_query("999.1.1.1", 1, "").empty());
+    assert(make_spamhaus_zen_query("8.8.8.8", 2, "").empty());
+    assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
+    assert(make_spamhaus_dbl_query("sub.example.com", 2, "invalid.key").empty());
+    // HTML links remain available even when the visible text has no URL.
+    MessageParser html_parser;
+    ParsedMail html_parsed;
+    std::string html_error;
+    const std::string html_message =
+        "Subject: HTML test\r\n"
+        "Content-Type: text/html; charset=UTF-8\r\n\r\n"
+        "<a href=\"https://landing.example.test/path?token=1\">click</a>";
+    assert(html_parser.parse(html_message, html_parsed, &html_error));
+    assert(html_parsed.message.body.find("click") != std::string::npos);
+    const auto html_hosts = extract_dbl_url_hosts(html_parsed.message.html_source);
+    assert(html_hosts.size() == 1);
+    assert(html_hosts[0] == "landing.example.test");
+    assert(html_hosts[0] == "landing.example.test");
+
+
     std::string error;
 
     // SHA-256 known-answer tests (FIPS 180-4).
@@ -73,6 +167,23 @@ int main() {
     assert(parsed.message.dkim_result.empty());
     assert(parsed.message.dmarc_result.empty());
     assert(parsed.headers.size() >= 7);
+    // Only the peer address on the exact configured trusted receiving hop is eligible.
+    const std::vector<HeaderField> received_fixture = {
+        {"received", "from attacker.invalid ([203.0.113.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"},
+        {"received", "from relay.example.net ([198.51.100.7]) by inbound.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"},
+        {"received", "from relay.example.net ([8.8.8.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(received_fixture, "mx.example.jp").empty());
+    assert(extract_trusted_received_ipv4(received_fixture, "inbound.example.jp").empty());
+    const std::vector<HeaderField> trusted_received_fixture = {
+        {"received", "from relay.example.net ([8.8.8.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(trusted_received_fixture, "mx.example.jp") == "8.8.8.8");
+    assert(extract_trusted_received_ipv4(trusted_received_fixture, "mx.attacker.jp").empty());
+    const std::vector<HeaderField> private_received_fixture = {
+        {"received", "from client ([192.168.1.20]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(private_received_fixture, "mx.example.jp").empty());
     assert(parsed.headers[4].name == "x-long");
     assert(parsed.headers[4].value == "first second");
     assert(parsed.attachments.size() == 1);
@@ -94,7 +205,7 @@ int main() {
     });
     Filter brand_filter(brand_settings);
     Message amex_spoof;
-    amex_spoof.from = "\"AE ID\" <AmericanExpresst@stpvpv.asia>";
+    amex_spoof.from = "\"AE ID\" <AmericanExpresst@americanexpresst.asia>";
     amex_spoof.subject = "【American Express】次回のお支払い金額、変更期限をご確認ください";
     amex_spoof.body = "お支払い内容をご確認ください https://stpvpv.asia/login";
     const auto amex_result = brand_filter.classify(amex_spoof);
@@ -104,6 +215,8 @@ int main() {
     assert(amex_result.brand_subject_match);
     assert(amex_result.brand_display_match);
     assert(amex_result.brand_from_domain_present);
+    assert(std::any_of(amex_result.findings.begin(), amex_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "brand.lookalike_domain"; }));
     assert(!amex_result.brand_from_allowed);
     assert(amex_result.brand_url_hosts_checked == 1);
     assert(amex_result.brand_url_domain_mismatch);
@@ -136,8 +249,8 @@ int main() {
     // Common Japanese account-action wording plus a link should be escalated
     // to Review, but a generic login word without a link must remain Ham.
     Message generic_phishing;
-    generic_phishing.subject = "アカウント情報の確認";
-    generic_phishing.body = "アカウント情報を更新してください。こちらから確認できます https://example.invalid/login";
+    generic_phishing.subject = "アカウント停止のお知らせ";
+    generic_phishing.body = "アカウントを停止しました。お支払い方法を確認してください。至急ご確認ください。こちらから手続きできます https://example.invalid/login";
     const auto generic_result = filter.classify(generic_phishing);
     assert(generic_result.score >= 30);
     assert(generic_result.verdict == Verdict::Review);
@@ -145,6 +258,18 @@ int main() {
     ordinary_login_notice.subject = "社内システムのログイン方法";
     ordinary_login_notice.body = "ログイン方法を案内します。";
     assert(filter.classify(ordinary_login_notice).verdict == Verdict::Ham);
+
+    // Generic account/payment wording plus a URL matched normal mail too often
+    // in the labeled corpus, so its recommended weight is now zero.
+    Message generic_lure_only;
+    generic_lure_only.body = "アカウント情報を更新する画面 https://example.invalid/account";
+    const auto generic_lure_only_result = filter.classify(generic_lure_only);
+    const auto generic_lure_finding = std::find_if(
+        generic_lure_only_result.findings.begin(), generic_lure_only_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "content.generic_lure_url"; });
+    assert(generic_lure_finding != generic_lure_only_result.findings.end());
+    assert(generic_lure_finding->score == 0);
+    assert(generic_lure_only_result.verdict == Verdict::Ham);
 
     // www. URL markers must be recognized (the previous expression escaped
     // the backslash rather than the dot).
@@ -154,6 +279,23 @@ int main() {
     const auto multiple_url_result = filter.classify(multiple_www_urls);
     assert(std::any_of(multiple_url_result.findings.begin(), multiple_url_result.findings.end(),
         [](const Finding& finding) { return finding.rule == "url.multiple"; }));
+
+    // URL analysis must inspect HTML href values, not only visible/plain text.
+    Message html_link_spoof;
+    html_link_spoof.from = "American Express <notice@attacker.invalid>";
+    html_link_spoof.subject = "American Express ご利用確認";
+    html_link_spoof.body = "公式サイトをご確認ください。";
+    html_link_spoof.html_source =
+        "<a href=\"https://americanexpress-login.invalid/verify\">公式サイト</a>";
+    const auto html_link_result = brand_filter.classify(html_link_spoof);
+    assert(html_link_result.brand_url_hosts_checked == 1);
+    assert(html_link_result.brand_url_domain_mismatch);
+
+    Message html_ip_link;
+    html_ip_link.html_source = "<a href=\"http://192.0.2.10/login\">ログイン</a>";
+    const auto html_ip_result = filter.classify(html_ip_link);
+    assert(std::any_of(html_ip_result.findings.begin(), html_ip_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "url.ip_literal"; }));
 
 
     ParseLimits tiny_limits;
@@ -217,9 +359,8 @@ int main() {
     assert(imbalanced.spam_probability("knownspamtoken") >
            imbalanced.spam_probability("knownhamtoken"));
 
-    // Correlation-adjusted shadow scoring must dampen overconfident evidence
-    // from overlapping/related features while leaving the active Bayes result
-    // and verdict untouched.
+    // Correlation-adjusted scoring must dampen overconfident evidence from
+    // overlapping/related features. Raw probability remains diagnostic only.
     BayesianModel correlated;
     for (int i = 0; i < 45; ++i)
         correlated.train("spamfeaturea spamfeatureb spamfeaturec", true);
@@ -251,8 +392,12 @@ int main() {
         raw_correlated_probability) < 1e-12);
     assert(std::abs(correlated_result.bayes_correlation.probability -
         correlation_shadow.probability) < 1e-12);
+    const double expected_scoring_probability = std::min(raw_correlated_probability,
+        std::min(1.0, correlation_shadow.probability * 2.25));
+    assert(std::abs(correlated_result.bayes_scoring_probability -
+        expected_scoring_probability) < 1e-12);
     assert(correlated_result.score == static_cast<int>(
-        std::lround(raw_correlated_probability * 40.0)));
+        std::lround(expected_scoring_probability * 40.0)));
     assert(correlated_result.verdict == Verdict::Review);
 
     BayesianModel bounded(3);
@@ -302,6 +447,34 @@ int main() {
 
     SqliteStore store(db_path);
     assert(store.open(&error));
+
+    // Local sender/domain/URL-domain lists persist in SQLite and normalize ASCII case.
+    assert(store.add_local_list_entry(LocalListType::BlockedSender,
+        "  Phish@Example.COM ", "manual report", &error));
+    bool local_match = false;
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "phish@example.com", local_match, &error));
+    assert(local_match);
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "other@example.com", local_match, &error));
+    assert(!local_match);
+    assert(store.add_local_list_entry(LocalListType::TrustedDomain,
+        "Trusted.Example", {}, &error));
+    assert(store.add_local_list_entry(LocalListType::MaliciousUrlDomain,
+        "bad.example", {}, &error));
+    std::vector<LocalListEntry> local_entries;
+    assert(store.get_local_list_entries(local_entries, &error));
+    assert(local_entries.size() == 3);
+    assert(local_entries[0].type == LocalListType::TrustedDomain);
+    assert(local_entries[0].value == "trusted.example");
+    assert(store.remove_local_list_entry(LocalListType::BlockedSender,
+        "PHISH@example.com", &error));
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "phish@example.com", local_match, &error));
+    assert(!local_match);
+    assert(!store.add_local_list_entry(LocalListType::BlockedDomain,
+        "bad domain", {}, &error));
+
     const std::string spam_hash(64, 'a');
     const std::string ham_hash(64, 'b');
     assert(store.train_once("invalid-hash", "ignored", true, &error) == TrainStatus::Error);
@@ -358,6 +531,13 @@ int main() {
     assert(std::abs(probability_metrics.current_log_loss - expected_current_log_loss) < 1e-12);
     assert(std::abs(probability_metrics.correlation_log_loss - expected_corr_log_loss) < 1e-12);
 
+    // Staged rule-reduction simulation is read-only and uses persisted findings.
+    EvaluationDiagnostics staged_diagnostics;
+    staged_diagnostics.findings.push_back({"bayes.probability", 40, "Bayes contribution"});
+    staged_diagnostics.findings.push_back({"content.generic_lure_url", 16, "Generic lure URL"});
+    staged_diagnostics.findings.push_back({"url.ip_literal", 16, "IP literal URL"});
+    assert(store.record_evaluation_diagnostics(spam_hash, staged_diagnostics, &error));
+
     const std::string false_positive_hash = ham_hash;
     assert(store.record_evaluation_result(false_positive_hash, false, 2, 85, 0.97, 2, 1,
         0.70, 1.5, 4, &error));
@@ -384,6 +564,31 @@ int main() {
     assert(!evaluation_analysis.false_positive_rules.empty());
     assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
     assert(evaluation_analysis.false_positive_rules[0].false_positive_spam_hits == 1);
+
+    // Threshold simulation reuses stored scores without changing labels or training.
+    EvaluationThresholdMetrics threshold_metrics;
+    assert(store.simulate_evaluation_thresholds(30, 60, threshold_metrics, &error));
+    // The migration fixture also contains one labeled Ham snapshot (score 0).
+    assert(threshold_metrics.ham_as_ham == 2);
+    assert(threshold_metrics.ham_as_review == 0);
+    assert(threshold_metrics.ham_as_spam == 1);
+    assert(threshold_metrics.spam_as_ham == 0);
+    assert(threshold_metrics.spam_as_review == 0);
+    assert(threshold_metrics.spam_as_spam == 1);
+    assert(!store.simulate_evaluation_thresholds(60, 30, threshold_metrics, &error));
+
+    RuleCounterfactualMetrics staged_metrics;
+    assert(store.simulate_evaluation_rule_reduction(
+        staged_metrics, "bayes.probability", 50, 30, 60, &error));
+    assert(staged_metrics.eligible_samples == 1);
+    assert(staged_metrics.reduction_percent == 50);
+    assert(staged_metrics.spam_as_review == 1);
+    assert(staged_metrics.spam_as_spam == 0);
+    assert(store.simulate_evaluation_rule_reduction(
+        staged_metrics, "content.generic_lure_url", 50, 30, 60, &error));
+    assert(staged_metrics.spam_as_spam == 1);
+    assert(!store.simulate_evaluation_rule_reduction(
+        staged_metrics, "bayes.probability", 150, 30, 60, &error));
 
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
@@ -531,6 +736,88 @@ int main() {
         SqliteStore pipeline_store(pipeline_path);
         MailPipeline pipeline(pipeline_store);
         assert(pipeline.initialize(&error));
+        assert(pipeline_store.add_local_list_entry(LocalListType::BlockedSender,
+            "blocked@example.test", "pipeline test", &error));
+        ParsedMail local_parsed;
+        Result local_result;
+        const std::string locally_blocked_mail =
+            "From: blocked@example.test\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+            "通常のお知らせです";
+        assert(pipeline.analyze(locally_blocked_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(std::any_of(local_result.findings.begin(), local_result.findings.end(),
+            [](const Finding& finding) { return finding.rule == "local.blocked_sender"; }));
+
+        // Every local-list type must affect the end-to-end verdict as intended.
+        auto has_local_rule = [](const Result& value, const std::string& id) {
+            return std::any_of(value.findings.begin(), value.findings.end(),
+                [&](const Finding& finding) { return finding.rule == id; });
+        };
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::BlockedDomain,
+            "blocked-domain.example", "domain test", &error));
+        const std::string blocked_domain_mail =
+            "From: user@sub.blocked-domain.example\r\n"
+            "Subject: ordinary notice\r\n\r\n"
+            "通常のお知らせです";
+        assert(pipeline.analyze(blocked_domain_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.blocked_domain"));
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::MaliciousUrlDomain,
+            "bad-link.example", "URL test", &error));
+        const std::string malicious_url_mail =
+            "From: user@ordinary.example\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+            "リンクはこちら https://sub.bad-link.example/path";
+        assert(pipeline.analyze(malicious_url_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.malicious_url_domain"));
+
+        // Trusted entries reduce score by 10; they do not bypass normal rules.
+        Settings trusted_settings;
+        trusted_settings.score_weights["content.account_lure"] = 45;
+        trusted_settings.review_threshold = 40;
+        trusted_settings.spam_threshold = 80;
+        MailPipeline trusted_pipeline(pipeline_store, trusted_settings);
+        assert(trusted_pipeline.initialize(&error));
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
+            "trusted@example.test", "trusted sender test", &error));
+        const std::string trusted_sender_mail =
+            "From: trusted@example.test\r\n"
+            "Subject: アカウントを停止します\r\n\r\n"
+            "ご確認ください";
+        assert(trusted_pipeline.analyze(trusted_sender_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Ham);
+        assert(has_local_rule(local_result, "local.trusted_sender"));
+        assert(local_result.score == 35);
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedDomain,
+            "trusted-domain.example", "trusted domain test", &error));
+        const std::string trusted_domain_mail =
+            "From: user@sub.trusted-domain.example\r\n"
+            "Subject: アカウントを停止します\r\n\r\n"
+            "ご確認ください";
+        assert(trusted_pipeline.analyze(trusted_domain_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Ham);
+        assert(has_local_rule(local_result, "local.trusted_domain"));
+        assert(local_result.score == 35);
+
+        // A trusted sender must never override an explicit malicious URL block.
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
+            "trusted-with-bad-link@example.test", "trusted but malicious URL test", &error));
+        const std::string trusted_malicious_mail =
+            "From: trusted-with-bad-link@example.test\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+            "https://bad-link.example/path";
+        assert(trusted_pipeline.analyze(trusted_malicious_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.trusted_sender"));
+        assert(has_local_rule(local_result, "local.malicious_url_domain"));
         for (int i = 0; i < 6; ++i) {
             const auto spam_mail =
                 "Message-ID: <spam" + std::to_string(i) + "@example.test>\r\n"
@@ -575,6 +862,81 @@ int main() {
     std::filesystem::remove(pipeline_path);
     std::filesystem::remove(pipeline_path + "-wal");
     std::filesystem::remove(pipeline_path + "-shm");
+
+    // Header authentication results are only trusted when authserv-id matches
+    // the operator-configured receiving server identity.
+    const auto header_path = (temp / "becky_antispam_header_test.sqlite3").string();
+    std::filesystem::remove(header_path);
+    std::filesystem::remove(header_path + "-wal");
+    std::filesystem::remove(header_path + "-shm");
+    {
+        Settings header_settings;
+        header_settings.enable_header_analysis = true;
+        header_settings.enable_authentication_rules = true;
+        header_settings.enable_spf_check = true;
+        header_settings.enable_dkim_check = true;
+        header_settings.enable_dmarc_check = true;
+        header_settings.enable_identity_analysis = true;
+        header_settings.trusted_authserv_id = "mx.example.test";
+        SqliteStore header_store(header_path);
+        MailPipeline header_pipeline(header_store, header_settings);
+        assert(header_pipeline.initialize(&error));
+        const std::string trusted_header_mail =
+            "Authentication-Results: mx.example.test; spf=fail; dkim=pass; dmarc=fail\r\n"
+            "From: sender@from.example.test\r\n"
+            "Return-Path: <bounce@return.example.test>\r\n"
+            "Reply-To: support@reply.example.test\r\n"
+            "Subject: 通知\r\n\r\n"
+            "お知らせです。";
+        ParsedMail trusted_parsed;
+        Result trusted_result;
+        assert(header_pipeline.analyze(trusted_header_mail, trusted_parsed, trusted_result, &error));
+        assert(trusted_parsed.message.trusted_authentication_results);
+        auto has_rule = [&](const Result& value, const std::string& id) {
+            return std::any_of(value.findings.begin(), value.findings.end(),
+                [&](const Finding& finding) { return finding.rule == id; });
+        };
+        assert(has_rule(trusted_result, "auth.spf_fail"));
+        assert(has_rule(trusted_result, "auth.dmarc_fail"));
+        assert(has_rule(trusted_result, "header.return_path_mismatch"));
+        assert(has_rule(trusted_result, "header.reply_to_mismatch"));
+
+        const std::string spoofed_header_mail =
+            "Authentication-Results: attacker.example.test; spf=fail; dkim=fail; dmarc=fail\r\n"
+            "From: sender@from.example.test\r\n"
+            "Return-Path: <bounce@return.example.test>\r\n"
+            "Subject: 通知\r\n\r\n"
+            "お知らせです。";
+        ParsedMail spoofed_parsed;
+        Result spoofed_result;
+        assert(header_pipeline.analyze(spoofed_header_mail, spoofed_parsed, spoofed_result, &error));
+        assert(!spoofed_parsed.message.trusted_authentication_results);
+        assert(!has_rule(spoofed_result, "auth.spf_fail"));
+        assert(!has_rule(spoofed_result, "auth.dkim_fail"));
+        assert(!has_rule(spoofed_result, "auth.dmarc_fail"));
+        assert(!has_rule(spoofed_result, "header.return_path_mismatch"));
+    }
+    std::filesystem::remove(header_path);
+    std::filesystem::remove(header_path + "-wal");
+    std::filesystem::remove(header_path + "-shm");
+
+    // User-adjustable rule weights and thresholds are applied by the same classifier.
+    {
+        Settings weighted_settings;
+        weighted_settings.score_weights["content.account_lure"] = 42;
+        weighted_settings.review_threshold = 40;
+        weighted_settings.spam_threshold = 80;
+        Filter weighted_filter(weighted_settings);
+        Message weighted_message;
+        weighted_message.subject = "アカウントを停止します";
+        const auto weighted_result = weighted_filter.classify(weighted_message);
+        assert(weighted_result.score == 42);
+        assert(weighted_result.verdict == Verdict::Review);
+        weighted_settings.score_weights["content.account_lure"] = 0;
+        const auto disabled_weight_result = Filter(weighted_settings).classify(weighted_message);
+        assert(disabled_weight_result.score == 0);
+        assert(disabled_weight_result.verdict == Verdict::Ham);
+    }
 
     std::cout << "All Becky AntiSpam engine and storage tests passed.\n";
     return 0;

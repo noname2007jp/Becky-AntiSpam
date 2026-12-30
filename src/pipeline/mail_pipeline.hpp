@@ -2,6 +2,7 @@
 
 #include "antispam.hpp"
 #include "message_parser.hpp"
+#include "received_ip.hpp"
 #include "sqlite_store.hpp"
 
 #include <string>
@@ -34,6 +35,7 @@ public:
 private:
     SqliteStore& store_;
     MessageParser parser_;
+    Settings settings_;
     Filter filter_;
     BayesianModel model_;
     bool initialized_ = false;

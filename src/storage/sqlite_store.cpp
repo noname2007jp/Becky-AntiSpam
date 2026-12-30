@@ -187,7 +187,15 @@ bool SqliteStore::open(std::string* error) {
             " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
             " label INTEGER NOT NULL CHECK(label IN (0,1)),"
             " trained_utc INTEGER NOT NULL);"
-            "CREATE INDEX IF NOT EXISTS idx_training_receipts_trained ON training_receipts(trained_utc);",
+            "CREATE INDEX IF NOT EXISTS idx_training_receipts_trained ON training_receipts(trained_utc);"
+            "CREATE TABLE IF NOT EXISTS local_lists ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " list_type INTEGER NOT NULL CHECK(list_type BETWEEN 0 AND 4),"
+            " value TEXT NOT NULL COLLATE NOCASE,"
+            " note TEXT NOT NULL DEFAULT '',"
+            " created_utc INTEGER NOT NULL,"
+            " UNIQUE(list_type,value));"
+            "CREATE INDEX IF NOT EXISTS idx_local_lists_type ON local_lists(list_type,value);",
             error)) {
         close();
         return false;
@@ -717,7 +725,10 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
     a.false_positive_paired_avg_shadow=v(19);
     Statement rules(db_,
         "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
-        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score>0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score>0 THEN r.score ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score=0 THEN 1 ELSE 0 END) "
         "FROM evaluation_rule_findings r JOIN evaluation_results e ON e.message_hash=r.message_hash "
         "WHERE e.actual_label=0 GROUP BY r.rule_id "
         "ORDER BY SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END) DESC,"
@@ -729,9 +740,231 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
         if(p)x.rule=p;x.ham_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),1)));
         x.false_positive_spam_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),2)));
         x.false_positive_review_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),3)));
+        x.false_positive_spam_positive_score_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),4)));
+        x.false_positive_spam_positive_score_total=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),5)));
+        x.false_positive_spam_zero_score_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),6)));
         a.false_positive_rules.push_back(std::move(x));
     }
     if(rc!=SQLITE_DONE){set_error(db_,error,"誤判定ルール分析を読み込めません");return false;}
+    return true;
+}
+
+bool SqliteStore::simulate_evaluation_thresholds(
+    int review_threshold, int spam_threshold,
+    EvaluationThresholdMetrics& metrics, std::string* error) const {
+    metrics = {};
+    metrics.review_threshold = review_threshold;
+    metrics.spam_threshold = spam_threshold;
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "判定閾値の範囲が不正です";
+        return false;
+    }
+    Statement rows(db_,
+        "SELECT "
+        "SUM(CASE WHEN actual_label=0 AND score<?1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=0 AND score>=?1 AND score<?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=0 AND score>=?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score<?1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score>=?1 AND score<?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score>=?2 THEN 1 ELSE 0 END) "
+        "FROM evaluation_results WHERE actual_label IS NOT NULL");
+    if (!rows.ok()) {
+        set_error(db_, error, "閾値シミュレーションSQLを準備できません");
+        return false;
+    }
+    sqlite3_bind_int(rows.get(), 1, review_threshold);
+    sqlite3_bind_int(rows.get(), 2, spam_threshold);
+    if (sqlite3_step(rows.get()) != SQLITE_ROW) {
+        set_error(db_, error, "閾値シミュレーション結果を読み込めません");
+        return false;
+    }
+    const auto count = [&](int column) {
+        return static_cast<std::size_t>(
+            std::max<sqlite3_int64>(0, sqlite3_column_int64(rows.get(), column)));
+    };
+    metrics.ham_as_ham = count(0);
+    metrics.ham_as_review = count(1);
+    metrics.ham_as_spam = count(2);
+    metrics.spam_as_ham = count(3);
+    metrics.spam_as_review = count(4);
+    metrics.spam_as_spam = count(5);
+    return true;
+}
+
+bool SqliteStore::simulate_evaluation_rule_removal(
+    std::vector<RuleCounterfactualMetrics>& metrics,
+    int review_threshold, int spam_threshold, std::string* error) const {
+    metrics.clear();
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "判定閾値の範囲が不正です";
+        return false;
+    }
+
+    std::vector<std::string> candidates;
+    Statement candidate_rows(db_,
+        "SELECT r.rule_id FROM evaluation_rule_findings r "
+        "JOIN evaluation_results e ON e.message_hash=r.message_hash "
+        "WHERE e.actual_label=0 AND e.predicted_verdict=2 AND r.score>0 "
+        "GROUP BY r.rule_id "
+        "ORDER BY COUNT(*) DESC, r.rule_id ASC LIMIT 8");
+    if (!candidate_rows.ok()) {
+        set_error(db_, error, "ルール除外候補SQLを準備できません");
+        return false;
+    }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(candidate_rows.get())) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(
+            sqlite3_column_text(candidate_rows.get(), 0));
+        if (name) candidates.emplace_back(name);
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "ルール除外候補を読み込めません");
+        return false;
+    }
+
+    for (const auto& candidate : candidates) {
+        RuleCounterfactualMetrics result;
+        result.rule = candidate;
+        Statement rows(db_,
+            "SELECT e.actual_label,e.predicted_verdict,e.score,"
+            "COALESCE(SUM(r.score),0),"
+            "COALESCE(MAX(CASE WHEN r.rule_id=?1 THEN r.score ELSE 0 END),0),"
+            "COUNT(r.rule_id) "
+            "FROM evaluation_results e "
+            "LEFT JOIN evaluation_rule_findings r ON r.message_hash=e.message_hash "
+            "WHERE e.actual_label IS NOT NULL GROUP BY e.message_hash");
+        if (!rows.ok()) {
+            set_error(db_, error, "ルール除外シミュレーションSQLを準備できません");
+            return false;
+        }
+        sqlite3_bind_text(rows.get(), 1, candidate.c_str(), -1, SQLITE_TRANSIENT);
+        while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+            const int actual = sqlite3_column_int(rows.get(), 0);
+            const int predicted = sqlite3_column_int(rows.get(), 1);
+            const int stored_score = sqlite3_column_int(rows.get(), 2);
+            const sqlite3_int64 raw_score = sqlite3_column_int64(rows.get(), 3);
+            const int removed_score = sqlite3_column_int(rows.get(), 4);
+            const sqlite3_int64 finding_count = sqlite3_column_int64(rows.get(), 5);
+            if (finding_count <= 0 || (actual != 0 && actual != 1)) continue;
+
+            // Do not infer a counterfactual from old/incomplete diagnostics or
+            // rows whose verdict was overridden independently of the score.
+            const int reconstructed = static_cast<int>(
+                std::clamp<sqlite3_int64>(raw_score, 0, 100));
+            const int baseline_verdict = stored_score >= spam_threshold ? 2 :
+                stored_score >= review_threshold ? 1 : 0;
+            if (reconstructed != stored_score || baseline_verdict != predicted) continue;
+
+            ++result.eligible_samples;
+            if (actual == 0 && predicted == 2) ++result.ham_spam_before;
+            const auto adjusted_raw = raw_score - removed_score;
+            const int adjusted_score = static_cast<int>(
+                std::clamp<sqlite3_int64>(adjusted_raw, 0, 100));
+            const int adjusted_verdict = adjusted_score >= spam_threshold ? 2 :
+                adjusted_score >= review_threshold ? 1 : 0;
+            if (actual == 0) {
+                if (adjusted_verdict == 0) ++result.ham_as_ham;
+                else if (adjusted_verdict == 1) ++result.ham_as_review;
+                else ++result.ham_as_spam;
+            } else {
+                if (adjusted_verdict == 0) ++result.spam_as_ham;
+                else if (adjusted_verdict == 1) ++result.spam_as_review;
+                else ++result.spam_as_spam;
+            }
+        }
+        if (rc != SQLITE_DONE) {
+            set_error(db_, error, "ルール除外シミュレーション結果を読み込めません");
+            return false;
+        }
+        metrics.push_back(std::move(result));
+    }
+    return true;
+}
+
+
+bool SqliteStore::simulate_evaluation_rule_reduction(
+    RuleCounterfactualMetrics& metrics, const std::string& rule,
+    int reduction_percent, int review_threshold, int spam_threshold,
+    std::string* error) const {
+    metrics = {};
+    metrics.rule = rule;
+    metrics.reduction_percent = reduction_percent;
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (rule.empty() || reduction_percent < 0 || reduction_percent > 100 ||
+        review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "ルールまたは判定閾値の指定が不正です";
+        return false;
+    }
+
+    Statement rows(db_,
+        "SELECT e.actual_label,e.predicted_verdict,e.score,"
+        "COALESCE(SUM(r.score),0),"
+        "COALESCE(MAX(CASE WHEN r.rule_id=?1 THEN r.score ELSE 0 END),0),"
+        "COUNT(r.rule_id) "
+        "FROM evaluation_results e "
+        "LEFT JOIN evaluation_rule_findings r ON r.message_hash=e.message_hash "
+        "WHERE e.actual_label IS NOT NULL GROUP BY e.message_hash");
+    if (!rows.ok()) {
+        set_error(db_, error, "段階的ルール削減シミュレーションSQLを準備できません");
+        return false;
+    }
+    sqlite3_bind_text(rows.get(), 1, rule.c_str(), -1, SQLITE_TRANSIENT);
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+        const int actual = sqlite3_column_int(rows.get(), 0);
+        const int predicted = sqlite3_column_int(rows.get(), 1);
+        const int stored_score = sqlite3_column_int(rows.get(), 2);
+        const sqlite3_int64 raw_score = sqlite3_column_int64(rows.get(), 3);
+        const int rule_score = sqlite3_column_int(rows.get(), 4);
+        const sqlite3_int64 finding_count = sqlite3_column_int64(rows.get(), 5);
+        if (finding_count <= 0 || (actual != 0 && actual != 1)) continue;
+
+        // Only reconstructable score-based verdicts are eligible. This excludes
+        // forced verdicts and older/incomplete diagnostics from counterfactuals.
+        const int reconstructed = static_cast<int>(
+            std::clamp<sqlite3_int64>(raw_score, 0, 100));
+        const int baseline_verdict = stored_score >= spam_threshold ? 2 :
+            stored_score >= review_threshold ? 1 : 0;
+        if (reconstructed != stored_score || baseline_verdict != predicted) continue;
+
+        ++metrics.eligible_samples;
+        if (actual == 0 && predicted == 2) ++metrics.ham_spam_before;
+
+        const int reduced_points = static_cast<int>(
+            (static_cast<sqlite3_int64>(rule_score) * reduction_percent) / 100);
+        const auto adjusted_raw = raw_score - reduced_points;
+        const int adjusted_score = static_cast<int>(
+            std::clamp<sqlite3_int64>(adjusted_raw, 0, 100));
+        const int adjusted_verdict = adjusted_score >= spam_threshold ? 2 :
+            adjusted_score >= review_threshold ? 1 : 0;
+        if (actual == 0) {
+            if (adjusted_verdict == 0) ++metrics.ham_as_ham;
+            else if (adjusted_verdict == 1) ++metrics.ham_as_review;
+            else ++metrics.ham_as_spam;
+        } else {
+            if (adjusted_verdict == 0) ++metrics.spam_as_ham;
+            else if (adjusted_verdict == 1) ++metrics.spam_as_review;
+            else ++metrics.spam_as_spam;
+        }
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "段階的ルール削減シミュレーション結果を読み込めません");
+        return false;
+    }
     return true;
 }
 
@@ -889,6 +1122,110 @@ bool SqliteStore::get_bayes_probability_metrics(
         metrics.current_log_loss = current_log_loss / divisor;
         metrics.correlation_log_loss = correlation_log_loss / divisor;
     }
+    return true;
+}
+
+
+namespace {
+bool normalize_local_list_value(LocalListType type, const std::string& input,
+                                std::string& output, std::string* error) {
+    if (static_cast<int>(type) < 0 || static_cast<int>(type) > 4) {
+        if (error) *error = "ローカルリスト種別が不正です";
+        return false;
+    }
+    auto first = input.find_first_not_of(" \t\r\n");
+    auto last = input.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        if (error) *error = "登録値が空です";
+        return false;
+    }
+    output = input.substr(first, last - first + 1);
+    if (output.size() > 255) {
+        if (error) *error = "登録値は255バイト以内にしてください";
+        return false;
+    }
+    std::transform(output.begin(), output.end(), output.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (output.find_first_of(" \t\r\n") != std::string::npos ||
+        output.find('@') != std::string::npos &&
+            (type == LocalListType::TrustedDomain || type == LocalListType::BlockedDomain ||
+             type == LocalListType::MaliciousUrlDomain)) {
+        if (error) *error = "登録値の形式が不正です";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool SqliteStore::add_local_list_entry(LocalListType type, const std::string& value,
+                                       const std::string& note, std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    if (note.size() > 512) { if (error) *error = "メモは512バイト以内にしてください"; return false; }
+    Statement stmt(db_, "INSERT INTO local_lists(list_type,value,note,created_utc) VALUES(?1,?2,?3,?4) "
+                        "ON CONFLICT(list_type,value) DO UPDATE SET note=excluded.note");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト登録SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 3, note.c_str(), static_cast<int>(note.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt.get(), 4, now_utc());
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        set_error(db_, error, "ローカルリストに登録できません"); return false;
+    }
+    return true;
+}
+
+bool SqliteStore::remove_local_list_entry(LocalListType type, const std::string& value,
+                                          std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    Statement stmt(db_, "DELETE FROM local_lists WHERE list_type=?1 AND value=?2");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト削除SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        set_error(db_, error, "ローカルリストから削除できません"); return false;
+    }
+    return true;
+}
+
+bool SqliteStore::has_local_list_entry(LocalListType type, const std::string& value,
+                                       bool& found, std::string* error) const {
+    found = false;
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    Statement stmt(db_, "SELECT 1 FROM local_lists WHERE list_type=?1 AND value=?2 LIMIT 1");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト照合SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    const int rc = sqlite3_step(stmt.get());
+    if (rc == SQLITE_ROW) { found = true; return true; }
+    if (rc == SQLITE_DONE) return true;
+    set_error(db_, error, "ローカルリストを照合できません");
+    return false;
+}
+
+bool SqliteStore::get_local_list_entries(std::vector<LocalListEntry>& entries,
+                                         std::string* error) const {
+    entries.clear();
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    Statement stmt(db_, "SELECT list_type,value,note,created_utc FROM local_lists ORDER BY list_type,value");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト一覧SQLを準備できません"); return false; }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        LocalListEntry entry;
+        entry.type = static_cast<LocalListType>(sqlite3_column_int(stmt.get(), 0));
+        const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 1));
+        const auto* note = reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 2));
+        entry.value = value ? value : "";
+        entry.note = note ? note : "";
+        entry.created_utc = sqlite3_column_int64(stmt.get(), 3);
+        entries.push_back(std::move(entry));
+    }
+    if (rc != SQLITE_DONE) { set_error(db_, error, "ローカルリストを読み込めません"); return false; }
     return true;
 }
 

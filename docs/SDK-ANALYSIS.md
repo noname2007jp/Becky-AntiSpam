@@ -53,6 +53,10 @@ int WINAPI BKC_OnRetrieve(LPCTSTR lpMessage, LPCTSTR lpMailID);
 
 `BKC_OnMenuInit` の `BKC_MENU_LISTVIEW`（値 `1`）はメール一覧のコンテキストメニューである。SDKの `BKA_RegisterCommand` にコールバックを登録し、受け取った `HMENU` に `AppendMenu` で項目を追加できる。コマンドコールバックからは `GetNextMail(..., TRUE)` で選択メールを列挙し、`GetSource` で取得したソースを既存の学習パイプラインへ渡す。現行実装では右クリックに学習操作と評価ラベル登録操作を分けて配置する。評価メニューは「学習しないで評価：正常メール」と「学習しないで評価：迷惑メール」の2項目で、選択メールの正解ラベルを `evaluation_labels` に、同時点の判定結果（Ham/Review/Spam、スコア、Bayes確率、学習サンプル数）を `evaluation_results` に同一トランザクションで保存する。Ham/Review/Spamの内訳と正解ラベルとの一致件数を表示・記録する。評価操作は学習APIを呼び出さず、学習サンプル・学習履歴を変更しない。同じメールを再評価した場合は両テーブルの同一ハッシュ行を更新する。ログには判定区分とスコアのみを記録し、メール本文・件名・差出人は記録しない。
 
+### キーボード操作 — `BKC_OnKeyDispatch`
+
+SDKの `BKC_OnKeyDispatch(HWND target, int key, int shift)` を使用する。現行プラグインでは、修飾キーなしで設定済みのHam/Spamキーが押され、フォーカスがメール一覧にある場合だけ、選択メールをBayes学習へ渡す。既定キーはA=Ham、S=Spam。処理したキーは戻り値1でホスト側の後続コマンドを抑止し、それ以外は0で無視する。プレビュー・本文入力などメール一覧以外の領域では反応しない。
+
 ## 確認できたAPI
 
 | API | 用途 | 備考 |

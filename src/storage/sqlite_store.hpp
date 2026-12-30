@@ -13,6 +13,21 @@ namespace beckyas {
 
 enum class TrainStatus { Trained, Reclassified, Duplicate, Error };
 
+enum class LocalListType : int {
+    TrustedSender = 0,
+    TrustedDomain = 1,
+    BlockedSender = 2,
+    BlockedDomain = 3,
+    MaliciousUrlDomain = 4
+};
+
+struct LocalListEntry {
+    LocalListType type = LocalListType::BlockedSender;
+    std::string value;
+    std::string note;
+    std::int64_t created_utc = 0;
+};
+
 struct StoreStats {
     std::size_t spam_samples = 0;
     std::size_t ham_samples = 0;
@@ -34,6 +49,9 @@ struct RuleImpact {
     std::size_t ham_hits = 0;
     std::size_t false_positive_spam_hits = 0;
     std::size_t false_positive_review_hits = 0;
+    std::size_t false_positive_spam_positive_score_hits = 0;
+    std::size_t false_positive_spam_positive_score_total = 0;
+    std::size_t false_positive_spam_zero_score_hits = 0;
 };
 
 struct EvaluationAnalysis {
@@ -58,6 +76,30 @@ struct EvaluationAnalysis {
     double false_positive_paired_avg_shadow = 0.0;
     std::size_t false_positive_shadow_reduced = 0;
     std::vector<RuleImpact> false_positive_rules;
+};
+
+struct RuleCounterfactualMetrics {
+    std::string rule;
+    int reduction_percent = 0;
+    std::size_t eligible_samples = 0;
+    std::size_t ham_as_ham = 0;
+    std::size_t ham_as_review = 0;
+    std::size_t ham_as_spam = 0;
+    std::size_t ham_spam_before = 0;
+    std::size_t spam_as_ham = 0;
+    std::size_t spam_as_review = 0;
+    std::size_t spam_as_spam = 0;
+};
+
+struct EvaluationThresholdMetrics {
+    int review_threshold = 0;
+    int spam_threshold = 0;
+    std::size_t ham_as_ham = 0;
+    std::size_t ham_as_review = 0;
+    std::size_t ham_as_spam = 0;
+    std::size_t spam_as_ham = 0;
+    std::size_t spam_as_review = 0;
+    std::size_t spam_as_spam = 0;
 };
 
 struct BayesProbabilityMetrics {
@@ -112,12 +154,36 @@ public:
                                        std::string* error = nullptr);
     bool get_evaluation_analysis(EvaluationAnalysis& analysis,
                                  std::string* error = nullptr) const;
+    // Reclassify stored evaluation scores with alternate thresholds without modifying data.
+    bool simulate_evaluation_thresholds(int review_threshold, int spam_threshold,
+                                        EvaluationThresholdMetrics& metrics,
+                                        std::string* error = nullptr) const;
+    // Read-only leave-one-rule-out simulation. Only rows whose stored score can
+    // be reconstructed from persisted findings are included.
+    bool simulate_evaluation_rule_removal(
+        std::vector<RuleCounterfactualMetrics>& metrics,
+        int review_threshold, int spam_threshold,
+        std::string* error = nullptr) const;
+    bool simulate_evaluation_rule_reduction(
+        RuleCounterfactualMetrics& metrics, const std::string& rule,
+        int reduction_percent, int review_threshold, int spam_threshold,
+        std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
     // Compare current and shadow Bayes probabilities against persisted ground truth.
     // Rows without a shadow probability (older evaluations) are excluded.
     bool get_bayes_probability_metrics(BayesProbabilityMetrics& metrics,
                                        std::string* error = nullptr) const;
+
+    // Local sender/domain/URL-domain lists. Values are normalized to lowercase ASCII.
+    bool add_local_list_entry(LocalListType type, const std::string& value,
+                              const std::string& note = {}, std::string* error = nullptr);
+    bool remove_local_list_entry(LocalListType type, const std::string& value,
+                                 std::string* error = nullptr);
+    bool has_local_list_entry(LocalListType type, const std::string& value,
+                              bool& found, std::string* error = nullptr) const;
+    bool get_local_list_entries(std::vector<LocalListEntry>& entries,
+                                std::string* error = nullptr) const;
 
     // Removes rare/excess vocabulary and receipts older than receipt_retention_days.
     bool compact(std::size_t max_vocabulary,
