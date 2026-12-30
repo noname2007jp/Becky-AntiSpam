@@ -247,7 +247,7 @@ void CALLBACK show_settings(HWND owner, LPARAM) {
     InterlockedExchange(&g_create_stage, 0);
     OutputDebugStringA(IsWindow(owner) ? "BeckyAntiSpam: settings owner HWND is valid.\n" : "BeckyAntiSpam: settings owner HWND is null or invalid.\n");
     g_window=CreateWindowExW(WS_EX_DLGMODALFRAME,cls,L"Becky AntiSpam - 設定",
-        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,750,owner,nullptr,g_plugin_instance,nullptr);
+        WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU,CW_USEDEFAULT,CW_USEDEFAULT,500,790,owner,nullptr,g_plugin_instance,nullptr);
     if(g_window){ShowWindow(g_window,SW_SHOWNORMAL);UpdateWindow(g_window);}
     else {
         const DWORD error=GetLastError();
