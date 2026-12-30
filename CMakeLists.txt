@@ -69,6 +69,7 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         src/plugin/ai_client.cpp
         src/plugin/spamhaus_dns.cpp
         src/plugin/settings_dialog.cpp
+        src/plugin/local_lists_dialog.cpp
         src/plugin/scoring_dialog.cpp
         src/plugin/BeckyAntiSpam.def
     )
