@@ -43,6 +43,8 @@ struct Settings {
     bool enable_received_analysis = true;
     bool enable_identity_analysis = true;
     std::string trusted_authserv_id;
+    // Exact by hostname on the trusted receiving MTA's Received header.
+    std::string trusted_received_by_host;
     std::vector<BrandRule> brand_rules;
 };
 
