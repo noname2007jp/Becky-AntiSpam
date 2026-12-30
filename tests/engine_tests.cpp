@@ -561,11 +561,8 @@ int main() {
     // Threshold simulation reuses stored scores without changing labels or training.
     EvaluationThresholdMetrics threshold_metrics;
     assert(store.simulate_evaluation_thresholds(30, 60, threshold_metrics, &error));
-    std::cerr << "threshold metrics: ham=" << threshold_metrics.ham_as_ham
-              << "," << threshold_metrics.ham_as_review << "," << threshold_metrics.ham_as_spam
-              << " spam=" << threshold_metrics.spam_as_ham << ","
-              << threshold_metrics.spam_as_review << "," << threshold_metrics.spam_as_spam << "\\n";
-    assert(threshold_metrics.ham_as_ham == 1);
+    // The migration fixture also contains one labeled Ham snapshot (score 0).
+    assert(threshold_metrics.ham_as_ham == 2);
     assert(threshold_metrics.ham_as_review == 0);
     assert(threshold_metrics.ham_as_spam == 1);
     assert(threshold_metrics.spam_as_ham == 0);
