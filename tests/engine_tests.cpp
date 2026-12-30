@@ -727,8 +727,8 @@ int main() {
         assert(pipeline_store.add_local_list_entry(LocalListType::BlockedDomain,
             "blocked-domain.example", "domain test", &error));
         const std::string blocked_domain_mail =
-            "From: user@sub.blocked-domain.example\\r\\n"
-            "Subject: ordinary notice\\r\\n\\r\\n"
+            "From: user@sub.blocked-domain.example\r\n"
+            "Subject: ordinary notice\r\n\r\n"
             "通常のお知らせです";
         assert(pipeline.analyze(blocked_domain_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Spam);
@@ -737,9 +737,9 @@ int main() {
         assert(pipeline_store.add_local_list_entry(LocalListType::MaliciousUrlDomain,
             "bad-link.example", "URL test", &error));
         const std::string malicious_url_mail =
-            "From: user@ordinary.example\\r\\n"
-            "Subject: ordinary notice\\r\\n"
-            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "From: user@ordinary.example\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
             "リンクはこちら https://sub.bad-link.example/path";
         assert(pipeline.analyze(malicious_url_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Spam);
@@ -755,8 +755,8 @@ int main() {
         assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
             "trusted@example.test", "trusted sender test", &error));
         const std::string trusted_sender_mail =
-            "From: trusted@example.test\\r\\n"
-            "Subject: アカウントを停止します\\r\\n\\r\\n"
+            "From: trusted@example.test\r\n"
+            "Subject: アカウントを停止します\r\n\r\n"
             "ご確認ください";
         assert(trusted_pipeline.analyze(trusted_sender_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Ham);
@@ -766,8 +766,8 @@ int main() {
         assert(pipeline_store.add_local_list_entry(LocalListType::TrustedDomain,
             "trusted-domain.example", "trusted domain test", &error));
         const std::string trusted_domain_mail =
-            "From: user@sub.trusted-domain.example\\r\\n"
-            "Subject: アカウントを停止します\\r\\n\\r\\n"
+            "From: user@sub.trusted-domain.example\r\n"
+            "Subject: アカウントを停止します\r\n\r\n"
             "ご確認ください";
         assert(trusted_pipeline.analyze(trusted_domain_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Ham);
@@ -778,9 +778,9 @@ int main() {
         assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
             "trusted-with-bad-link@example.test", "trusted but malicious URL test", &error));
         const std::string trusted_malicious_mail =
-            "From: trusted-with-bad-link@example.test\\r\\n"
-            "Subject: ordinary notice\\r\\n"
-            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "From: trusted-with-bad-link@example.test\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
             "https://bad-link.example/path";
         assert(trusted_pipeline.analyze(trusted_malicious_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Spam);
