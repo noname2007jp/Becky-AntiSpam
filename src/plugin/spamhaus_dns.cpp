@@ -324,7 +324,7 @@ SpamhausZenSummary check_spamhaus_zen(
             answer = {DblDisposition::Error, 0};
         }
         worker_finished();
-        cache_answer(cache_key, answer);
+        try { cache_answer(cache_key, answer); } catch (...) {}
     }
     summary.listed = answer.disposition == DblDisposition::AddScore;
     summary.lookup_error = answer.disposition == DblDisposition::Error;
