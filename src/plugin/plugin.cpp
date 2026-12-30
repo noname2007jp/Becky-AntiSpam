@@ -1069,7 +1069,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
             (zen.listed ? "yes" : "no") +
             " lookup_error=" + (zen.lookup_error ? "yes" : "no") +
             " trusted_peer_found=" +
-            (g_pipeline && !g_pipeline->trusted_received_peer_ip().empty() ? "yes" : "no") +
+            (!parsed.trusted_received_peer_ipv4.empty() ? "yes" : "no") +
             " production_verdict_unchanged=yes");
 
         lock.lock();
