@@ -79,4 +79,34 @@ std::string make_spamhaus_dbl_query(
     return {};
 }
 
+
+std::string make_spamhaus_zen_query(
+    const std::string& ipv4, int provider, const std::string& dqs_key) {
+    static const std::regex ip_pattern(
+        R"(^([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})$)");
+    std::smatch m;
+    if (!std::regex_match(ipv4, m, ip_pattern)) return {};
+    int octets[4]{};
+    try {
+        for (int i=0;i<4;++i) octets[i]=std::stoi(m[i+1]);
+    } catch (...) { return {}; }
+    for (int octet : octets) if (octet < 0 || octet > 255) return {};
+    const int a=octets[0], b=octets[1], c=octets[2];
+    if (a==0||a==10||a==127||a>=224 || (a==100&&b>=64&&b<=127) ||
+        (a==169&&b==254) || (a==172&&b>=16&&b<=31) ||
+        (a==192&&(b==168||(b==0&&(c==0||c==2)))) ||
+        (a==198&&(b==18||b==19||(b==51&&c==100))) ||
+        (a==203&&b==0&&c==113)) return {};
+    const std::string reversed = std::to_string(octets[3]) + "." +
+        std::to_string(octets[2]) + "." + std::to_string(octets[1]) + "." +
+        std::to_string(octets[0]);
+    if (provider == 1) return reversed + ".zen.spamhaus.org";
+    if (provider == 2 && !dqs_key.empty() && dqs_key.size() <= 128 &&
+        std::all_of(dqs_key.begin(), dqs_key.end(), [](unsigned char ch) {
+            return std::isalnum(ch) || ch == '-';
+        }))
+        return reversed + "." + dqs_key + ".zen.dq.spamhaus.net";
+    return {};
+}
+
 } // namespace beckyas
