@@ -348,7 +348,7 @@ bool initialize_plugin() {
         scoring_profile, static_cast<DWORD>(std::size(scoring_profile)), ini.c_str());
     std::wstring scoring_section = L"scoring.profile.";
     scoring_section += scoring_profile;
-    classifier_settings.review_threshold = std::clamp(
+    classifier_settings.review_threshold = (std::clamp)(
         static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str())), 0, 99);
     classifier_settings.spam_threshold = std::clamp(
         static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str())),
@@ -803,7 +803,7 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
                     ? MultiByteToWideChar(CP_UTF8, 0, rule.rule.data(),
                         rule_id_size, nullptr, 0) : 0;
                 if (needed <= 0) continue;
-                std::wstring rule_name(static_cast<std::size_t>(needed), L'\\0');
+                std::wstring rule_name(static_cast<std::size_t>(needed), L'\0');
                 MultiByteToWideChar(CP_UTF8, 0, rule.rule.data(), rule_id_size,
                                     rule_name.data(), needed);
                 report += L"  " + rule_name + L": " +
@@ -827,8 +827,8 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
             static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"spam_threshold", 60, ini.c_str())),
             current_review + 1, 100);
         std::vector<int> review_candidates{
-            std::max(0, current_review - 10), current_review,
-            std::min(99, current_review + 10)};
+            (std::max)(0, current_review - 10), current_review,
+            (std::min)(99, current_review + 10)};
         std::vector<int> spam_candidates{
             std::max(current_review + 1, current_spam - 10), current_spam,
             std::min(100, current_spam + 10)};
