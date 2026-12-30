@@ -224,6 +224,18 @@ int main() {
     ordinary_login_notice.body = "ログイン方法を案内します。";
     assert(filter.classify(ordinary_login_notice).verdict == Verdict::Ham);
 
+    // Generic account/payment wording plus a URL matched normal mail too often
+    // in the labeled corpus, so its recommended weight is now zero.
+    Message generic_lure_only;
+    generic_lure_only.body = "アカウント情報を更新する画面 https://example.invalid/account";
+    const auto generic_lure_only_result = filter.classify(generic_lure_only);
+    const auto generic_lure_finding = std::find_if(
+        generic_lure_only_result.findings.begin(), generic_lure_only_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "content.generic_lure_url"; });
+    assert(generic_lure_finding != generic_lure_only_result.findings.end());
+    assert(generic_lure_finding->score == 0);
+    assert(generic_lure_only_result.verdict == Verdict::Ham);
+
     // www. URL markers must be recognized (the previous expression escaped
     // the backslash rather than the dot).
     Message multiple_www_urls;
@@ -232,6 +244,23 @@ int main() {
     const auto multiple_url_result = filter.classify(multiple_www_urls);
     assert(std::any_of(multiple_url_result.findings.begin(), multiple_url_result.findings.end(),
         [](const Finding& finding) { return finding.rule == "url.multiple"; }));
+
+    // URL analysis must inspect HTML href values, not only visible/plain text.
+    Message html_link_spoof;
+    html_link_spoof.from = "American Express <notice@attacker.invalid>";
+    html_link_spoof.subject = "American Express ご利用確認";
+    html_link_spoof.body = "公式サイトをご確認ください。";
+    html_link_spoof.html_source =
+        "<a href=\"https://americanexpress-login.invalid/verify\">公式サイト</a>";
+    const auto html_link_result = brand_filter.classify(html_link_spoof);
+    assert(html_link_result.brand_url_hosts_checked == 1);
+    assert(html_link_result.brand_url_domain_mismatch);
+
+    Message html_ip_link;
+    html_ip_link.html_source = "<a href=\"http://192.0.2.10/login\">ログイン</a>";
+    const auto html_ip_result = filter.classify(html_ip_link);
+    assert(std::any_of(html_ip_result.findings.begin(), html_ip_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "url.ip_literal"; }));
 
 
     ParseLimits tiny_limits;
@@ -295,9 +324,8 @@ int main() {
     assert(imbalanced.spam_probability("knownspamtoken") >
            imbalanced.spam_probability("knownhamtoken"));
 
-    // Correlation-adjusted shadow scoring must dampen overconfident evidence
-    // from overlapping/related features while leaving the active Bayes result
-    // and verdict untouched.
+    // Correlation-adjusted scoring must dampen overconfident evidence from
+    // overlapping/related features. Raw probability remains diagnostic only.
     BayesianModel correlated;
     for (int i = 0; i < 45; ++i)
         correlated.train("spamfeaturea spamfeatureb spamfeaturec", true);
@@ -330,8 +358,9 @@ int main() {
     assert(std::abs(correlated_result.bayes_correlation.probability -
         correlation_shadow.probability) < 1e-12);
     assert(correlated_result.score == static_cast<int>(
-        std::lround(raw_correlated_probability * 40.0)));
-    assert(correlated_result.verdict == Verdict::Review);
+        std::lround(correlation_shadow.probability * 40.0)));
+    assert(correlated_result.score < 30);
+    assert(correlated_result.verdict == Verdict::Ham);
 
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
