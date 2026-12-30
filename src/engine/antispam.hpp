@@ -68,7 +68,8 @@ struct BayesCorrelationDiagnostics {
 struct Result {
     Verdict verdict = Verdict::Ham;
     int score = 0;
-    double bayes_probability = 0.0;
+    double bayes_probability = 0.0; // Raw Naive Bayes estimate, retained for diagnostics.
+    double bayes_scoring_probability = 0.0; // Capped correlation-adjusted estimate used for scoring.
     BayesCorrelationDiagnostics bayes_correlation;
     // Privacy-safe diagnostics: booleans/counts only; never retain matched text or domains.
     std::size_t brand_rules_checked = 0;
