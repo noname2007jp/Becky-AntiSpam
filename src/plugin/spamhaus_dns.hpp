@@ -31,4 +31,14 @@ SpamhausDblSummary check_spamhaus_dbl(
     const std::string& dqs_key,
     unsigned int timeout_ms = 1500);
 
+struct SpamhausZenSummary {
+    bool listed = false;
+    bool lookup_error = false;
+};
+
+// Shadow-only lookup. Positive responses never change the mail verdict or score.
+SpamhausZenSummary check_spamhaus_zen(
+    const std::string& public_ipv4, int provider,
+    const std::string& dqs_key, unsigned int timeout_ms = 1200);
+
 } // namespace beckyas
