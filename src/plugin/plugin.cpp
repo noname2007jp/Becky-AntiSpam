@@ -1593,9 +1593,9 @@ int WINAPI BKC_OnKeyDispatch(HWND target, int key, int shift) {
         (focus == list_window || IsChild(list_window, focus));
     if (!(target == list_window || list_has_focus)) return 0;
 
-    // Keyboard judgment records the user's Ham/Spam label for evaluation only.
-    // It deliberately does not alter the Bayes training corpus.
-    evaluate_selected_messages(key == g_spam_key);
+    // Train the selected messages using the configured Ham/Spam shortcut.
+    // Restrict handling to the mail list so typing in the preview/editor is untouched.
+    train_selected_messages(key == g_spam_key, "keyboard");
     return 1; // Suppress the host's subsequent command for this key.
 }
 
