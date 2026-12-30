@@ -190,7 +190,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus 公開DNSBL（利用条件を満たす場合）"));
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus DQS（キーが必要）"));
         g_local_db=control(hwnd,L"BUTTON",L"ローカルSQLiteリストを使用",BS_AUTOCHECKBOX|WS_TABSTOP,30,449,220,22,kLocalDbId);
-        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN",BS_AUTOCHECKBOX|WS_TABSTOP,260,449,80,22,kIpDbId);
+        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN（シャドー評価のみ）",BS_AUTOCHECKBOX|WS_TABSTOP,260,449,80,22,kIpDbId);
         g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,345,449,100,22,kDomainDbId);
         control(hwnd,L"STATIC",L"DQSキー：",0,30,479,75,22);
         g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,476,330,23,kDqsKeyId);
