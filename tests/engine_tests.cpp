@@ -2,6 +2,7 @@
 #include "spamhaus_dbl.hpp"
 #include "sqlite_store.hpp"
 #include "message_parser.hpp"
+#include "received_ip.hpp"
 #include "sha256.hpp"
 #include "tokenizer.hpp"
 #include "mail_pipeline.hpp"
@@ -151,6 +152,23 @@ int main() {
     assert(parsed.message.dkim_result.empty());
     assert(parsed.message.dmarc_result.empty());
     assert(parsed.headers.size() >= 7);
+    // Only the peer address on the exact configured trusted receiving hop is eligible.
+    const std::vector<HeaderField> received_fixture = {
+        {"received", "from attacker.invalid ([203.0.113.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"},
+        {"received", "from relay.example.net ([198.51.100.7]) by inbound.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"},
+        {"received", "from relay.example.net ([8.8.8.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(received_fixture, "mx.example.jp").empty());
+    assert(extract_trusted_received_ipv4(received_fixture, "inbound.example.jp").empty());
+    const std::vector<HeaderField> trusted_received_fixture = {
+        {"received", "from relay.example.net ([8.8.8.8]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(trusted_received_fixture, "mx.example.jp") == "8.8.8.8");
+    assert(extract_trusted_received_ipv4(trusted_received_fixture, "mx.attacker.jp").empty());
+    const std::vector<HeaderField> private_received_fixture = {
+        {"received", "from client ([192.168.1.20]) by mx.example.jp; Tue, 1 Jan 2030 00:00:00 +0000"}
+    };
+    assert(extract_trusted_received_ipv4(private_received_fixture, "mx.example.jp").empty());
     assert(parsed.headers[4].name == "x-long");
     assert(parsed.headers[4].value == "first second");
     assert(parsed.attachments.size() == 1);
