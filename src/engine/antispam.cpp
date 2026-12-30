@@ -271,6 +271,9 @@ Filter::Filter(Settings settings) : settings_(settings) {}
 Result Filter::classify(const Message& m, const BayesianModel* model) const {
     Result r;
     const auto text = combined_text(m);
+    // HTML is retained separately so URL checks can inspect actual href targets,
+    // including links whose visible text contains no URL.
+    const auto url_analysis_text = m.body + "\n" + m.html_source;
 
     if (settings_.enable_header_analysis && settings_.enable_authentication_rules &&
         m.trusted_authentication_results) {
@@ -306,7 +309,7 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
         const auto angle_left = m.from.find('<');
         const auto display_name = angle_left == std::string::npos
             ? std::string{} : trim_copy(m.from.substr(0, angle_left));
-        const auto url_hosts = extract_url_hosts(m.body);
+        const auto url_hosts = extract_url_hosts(url_analysis_text);
         for (const auto& brand : settings_.brand_rules) {
             bool subject_match = false;
             bool display_match = false;
@@ -378,7 +381,7 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
     if (urgency_lure)
         add(r, "content.urgency", configured_score(settings_, "content.urgency", 5), "期限や緊急性を強調する表現");
 
-    const auto url_count = count_url_markers(text);
+    const auto url_count = count_url_markers(text + "\n" + m.html_source);
     const bool action_lure = account_lure || payment_lure || delivery_lure;
     if (url_count > 0 && action_lure)
         add(r, "content.lure_with_url", configured_score(settings_, "content.lure_with_url", 10), "誘導表現とURLが同時に存在");
@@ -411,11 +414,11 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
     if (url_count > 0 && call_to_action && !action_lure)
         add(r, "content.call_to_action_url", configured_score(settings_, "content.call_to_action_url", 8), "操作を促す文言とURL");
     if (settings_.enable_url_rules) {
-        if (std::regex_search(text, std::regex(R"(https?://(?:\d{1,3}\.){3}\d{1,3})", std::regex::icase)))
+        if (std::regex_search(url_analysis_text, std::regex(R"(https?://(?:\d{1,3}\.){3}\d{1,3})", std::regex::icase)))
             add(r, "url.ip_literal", configured_score(settings_, "url.ip_literal", 20), "IPアドレスを直接指定したURL");
-        if (contains(text, "xn--"))
+        if (contains(url_analysis_text, "xn--"))
             add(r, "url.punycode", configured_score(settings_, "url.punycode", 10), "Punycodeを含むURLまたはドメイン");
-        if (contains_any(text, {
+        if (contains_any(url_analysis_text, {
             "bit.ly/", "tinyurl.com/", "t.co/", "is.gd/", "cutt.ly/",
             "rebrand.ly/", "shorturl.at/"
         }))
@@ -428,8 +431,13 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
         r.bayes_probability = model->spam_probability(text);
         r.bayes_correlation = model->compare_correlation_adjusted(text);
         if (model->spam_samples() >= 5 && model->ham_samples() >= 5) {
-            const int bayes_score = static_cast<int>(std::lround(r.bayes_probability * std::clamp(settings_.bayes_max_score, 0, 100)));
-            if (bayes_score > 0) add(r, "bayes.probability", bayes_score, "学習モデルによる迷惑メール確率");
+            // Raw Naive Bayes treats overlapping Japanese bigrams as independent
+            // and is severely overconfident on the paired labeled corpus.
+            // Brier score and log-loss measurements favor the adjusted estimate.
+            const int bayes_score = static_cast<int>(std::lround(
+                r.bayes_correlation.probability * std::clamp(settings_.bayes_max_score, 0, 100)));
+            if (bayes_score > 0) add(r, "bayes.probability", bayes_score,
+                "相関補正した学習モデルによる迷惑メール確率");
         }
     }
 
