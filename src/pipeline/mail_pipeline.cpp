@@ -61,6 +61,9 @@ bool MailPipeline::analyze(const std::string& raw_message,
             break;
         }
     }
+    received_peer_ip_ = settings_.enable_header_analysis
+        ? extract_trusted_received_ipv4(parsed.headers, settings_.trusted_received_by_host)
+        : std::string{};
     result = filter_.classify(parsed.message, &model_);
     if (settings_.enable_header_analysis && settings_.enable_received_analysis) {
         const auto received_count = static_cast<std::size_t>(std::count_if(
