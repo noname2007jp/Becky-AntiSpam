@@ -32,6 +32,8 @@ struct ParsedMail {
     Message message;
     std::vector<HeaderField> headers;
     std::vector<std::string> authentication_results;
+    // Populated by MailPipeline only when a configured trusted Received boundary matches.
+    std::string trusted_received_peer_ipv4;
     std::vector<AttachmentInfo> attachments;
     std::size_t source_bytes = 0;
     std::size_t mime_parts = 0;
