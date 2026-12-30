@@ -866,6 +866,7 @@ bool SqliteStore::simulate_evaluation_rule_removal(
             if (reconstructed != stored_score || baseline_verdict != predicted) continue;
 
             ++result.eligible_samples;
+            if (actual == 0 && predicted == 2) ++result.ham_spam_before;
             const auto adjusted_raw = raw_score - removed_score;
             const int adjusted_score = static_cast<int>(
                 std::clamp<sqlite3_int64>(adjusted_raw, 0, 100));
