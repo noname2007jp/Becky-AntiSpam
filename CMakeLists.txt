@@ -30,6 +30,7 @@ add_library(antispam_engine
     src/engine/spamhaus_dbl.cpp
     src/engine/tokenizer.cpp
     src/parser/message_parser.cpp
+    src/parser/received_ip.cpp
     src/crypto/sha256.cpp
 )
 target_include_directories(antispam_engine PUBLIC src/engine src/parser src/crypto)
