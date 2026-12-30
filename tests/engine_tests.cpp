@@ -75,6 +75,14 @@ int main() {
            "sub.example.com.dbl.spamhaus.org");
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
            "sub.example.com.sample-key.dbl.dq.spamhaus.net");
+    assert(make_spamhaus_zen_query("8.8.8.8", 1, "") ==
+           "8.8.8.8.zen.spamhaus.org");
+    assert(make_spamhaus_zen_query("8.8.8.8", 2, "sample-key") ==
+           "8.8.8.8.sample-key.zen.dq.spamhaus.net");
+    assert(make_spamhaus_zen_query("192.168.1.10", 1, "").empty());
+    assert(make_spamhaus_zen_query("127.0.0.1", 1, "").empty());
+    assert(make_spamhaus_zen_query("999.1.1.1", 1, "").empty());
+    assert(make_spamhaus_zen_query("8.8.8.8", 2, "").empty());
     assert(make_spamhaus_dbl_query("127.0.0.1", 1, "").empty());
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "").empty());
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "invalid.key").empty());
