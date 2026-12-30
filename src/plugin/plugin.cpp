@@ -1019,6 +1019,10 @@ void reclassify_selected_messages() {
                 continue;
             }
 
+            bool dbl_force_spam = false;
+            std::size_t dbl_strict_hits = 0;
+            std::size_t dbl_abused_legit_hits = 0;
+            int dbl_score_added = 0;
             if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
                 const auto hosts = beckyas::extract_dbl_url_hosts(
                     parsed.message.body + "\n" + parsed.message.html_source, 20);
@@ -1034,11 +1038,22 @@ void reclassify_selected_messages() {
                             const auto dbl = beckyas::check_spamhaus_dbl(
                                 hosts, dbl_provider, dqs_key,
                                 static_cast<unsigned int>(remaining));
-                            if (dbl.force_spam) result.verdict = beckyas::Verdict::Spam;
+                            dbl_force_spam = dbl.force_spam;
+                            dbl_strict_hits = dbl.strict_hits;
+                            dbl_abused_legit_hits = dbl.abused_legit_hits;
+                            if (dbl_force_spam) {
+                                result.verdict = beckyas::Verdict::Spam;
+                                result.findings.push_back({"spamhaus.dbl.force_spam", 0,
+                                    "Spamhaus DBLの強制Spam対象ドメインに一致"});
+                            }
                             if (dbl.score > 0) {
+                                dbl_score_added = dbl.score;
                                 result.score = (std::min)(100, result.score + dbl.score);
-                                if (result.score >= 60) result.verdict = beckyas::Verdict::Spam;
-                                else if (result.score >= 30 && result.verdict == beckyas::Verdict::Ham)
+                                result.findings.push_back({"spamhaus.dbl.abused_legitimate",
+                                    dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
+                                if (result.score >= spam_threshold) result.verdict = beckyas::Verdict::Spam;
+                                else if (result.score >= review_threshold &&
+                                         result.verdict == beckyas::Verdict::Ham)
                                     result.verdict = beckyas::Verdict::Review;
                             }
                             if (dbl.lookup_errors > 0 || dbl.timed_out) ++lookup_incomplete;
@@ -1061,10 +1076,35 @@ void reclassify_selected_messages() {
                 detail_report += L"\r\n【" + std::to_wstring(detailed_messages + 1) +
                     L"】" + to_wide(parsed.message.subject) + L"\r\n";
                 detail_report += L"  判定: " + std::wstring(verdict_name) +
-                    L" / スコア: " + std::to_wstring(result.score) +
-                    L" / Bayes確率: " +
+                    L" / スコア: " + std::to_wstring(result.score) + L"\r\n";
+                detail_report += L"  Bayes確率(未補正): " +
                     std::to_wstring(static_cast<int>(result.bayes_probability * 100.0 + 0.5)) +
-                    L"%\r\n";
+                    L"% / 判定用(相関補正): " +
+                    std::to_wstring(static_cast<int>(
+                        result.bayes_scoring_probability * 100.0 + 0.5)) + L"%\r\n";
+                bool explicit_force_reason = false;
+                if (dbl_force_spam) {
+                    detail_report += L"  強制Spam判定: Spamhaus DBL（厳格ブロック対象 " +
+                        std::to_wstring(dbl_strict_hits) + L"件）\r\n";
+                    explicit_force_reason = true;
+                }
+                if (dbl_score_added > 0) {
+                    detail_report += L"  Spamhaus DBL加点: +" +
+                        std::to_wstring(dbl_score_added) + L"点（悪用された正規ドメイン " +
+                        std::to_wstring(dbl_abused_legit_hits) + L"件）\r\n";
+                }
+                for (const auto& finding : result.findings) {
+                    if (finding.rule == "local.blocked_sender" ||
+                        finding.rule == "local.blocked_domain" ||
+                        finding.rule == "local.malicious_url_domain") {
+                        detail_report += L"  強制Spam判定: " + to_wide(finding.reason) + L"\r\n";
+                        explicit_force_reason = true;
+                    }
+                }
+                if (result.verdict == beckyas::Verdict::Spam &&
+                    result.score < spam_threshold && !explicit_force_reason) {
+                    detail_report += L"  警告: Spam閾値未満でSpam判定。強制判定の理由を特定できません。\r\n";
+                }
                 detail_report += L"  Spam閾値まで: " +
                     std::to_wstring((std::max)(0, spam_threshold - result.score)) +
                     L"点 / 学習件数: 正常 " + std::to_wstring(ham_samples) +
