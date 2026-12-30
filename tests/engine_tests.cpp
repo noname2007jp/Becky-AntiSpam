@@ -205,7 +205,7 @@ int main() {
     });
     Filter brand_filter(brand_settings);
     Message amex_spoof;
-    amex_spoof.from = "\"AE ID\" <AmericanExpresst@stpvpv.asia>";
+    amex_spoof.from = "\"AE ID\" <AmericanExpresst@americanexpresst.asia>";
     amex_spoof.subject = "【American Express】次回のお支払い金額、変更期限をご確認ください";
     amex_spoof.body = "お支払い内容をご確認ください https://stpvpv.asia/login";
     const auto amex_result = brand_filter.classify(amex_spoof);
@@ -215,6 +215,8 @@ int main() {
     assert(amex_result.brand_subject_match);
     assert(amex_result.brand_display_match);
     assert(amex_result.brand_from_domain_present);
+    assert(std::any_of(amex_result.findings.begin(), amex_result.findings.end(),
+        [](const Finding& finding) { return finding.rule == "brand.lookalike_domain"; }));
     assert(!amex_result.brand_from_allowed);
     assert(amex_result.brand_url_hosts_checked == 1);
     assert(amex_result.brand_url_domain_mismatch);
