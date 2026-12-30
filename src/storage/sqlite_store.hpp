@@ -49,6 +49,9 @@ struct RuleImpact {
     std::size_t ham_hits = 0;
     std::size_t false_positive_spam_hits = 0;
     std::size_t false_positive_review_hits = 0;
+    std::size_t false_positive_spam_positive_score_hits = 0;
+    std::size_t false_positive_spam_positive_score_total = 0;
+    std::size_t false_positive_spam_zero_score_hits = 0;
 };
 
 struct EvaluationAnalysis {
