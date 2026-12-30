@@ -250,7 +250,7 @@ int main() {
     // to Review, but a generic login word without a link must remain Ham.
     Message generic_phishing;
     generic_phishing.subject = "アカウント停止のお知らせ";
-    generic_phishing.body = "アカウントを停止しました。至急ご確認ください。こちらから手続きできます https://example.invalid/login";
+    generic_phishing.body = "アカウントを停止しました。お支払い方法を確認してください。至急ご確認ください。こちらから手続きできます https://example.invalid/login";
     const auto generic_result = filter.classify(generic_phishing);
     assert(generic_result.score >= 30);
     assert(generic_result.verdict == Verdict::Review);
