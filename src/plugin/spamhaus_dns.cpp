@@ -36,6 +36,7 @@ constexpr std::size_t kMaxCacheEntries = 512;
 struct DnsQueryContext {
     HANDLE completed = nullptr;
     DblPolicyResult answer{DblDisposition::Error, 0};
+    bool zen = false;
 };
 
 DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records, bool zen = false) {
@@ -100,6 +101,7 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
         return {DblDisposition::Error, 0};
 
     DnsQueryContext query_context;
+    query_context.zen = zen;
     query_context.completed = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!query_context.completed) return {DblDisposition::Error, 0};
 
