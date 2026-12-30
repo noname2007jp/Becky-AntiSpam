@@ -54,8 +54,8 @@ struct Finding {
 
 enum class Verdict { Ham, Review, Spam };
 
-// Experimental correlation-adjusted Bayes estimate. Diagnostic only: it must
-// never affect the active verdict or score until separately validated.
+// Correlation-adjusted Bayes estimate used for active scoring. The raw Naive
+// Bayes probability remains available as a diagnostic comparison.
 struct BayesCorrelationDiagnostics {
     double probability = 0.0;
     double log_odds = 0.0;
