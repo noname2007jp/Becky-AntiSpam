@@ -608,6 +608,8 @@ void evaluate_selected_messages(bool expected_spam) {
                 " predicted=" + verdict +
                 " score=" + std::to_string(result.score) +
                 " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+                " bayes_scoring_probability=" + std::to_string(static_cast<int>(
+                    result.bayes_scoring_probability * 100.0 + 0.5)) + "%" +
                 " bayes_corr_probability=" + std::to_string(corr_percent) + "%" +
                 " bayes_corr_evidence_log_odds=" +
                     std::to_string(result.bayes_correlation.evidence_log_odds) +
@@ -1081,6 +1083,8 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         test_log("INFO", std::string("classification verdict=") + verdict_name +
             " score=" + std::to_string(result.score) +
             " bayes_probability=" + std::to_string(bayes_percent) + "%" +
+            " bayes_scoring_probability=" + std::to_string(static_cast<int>(
+                result.bayes_scoring_probability * 100.0 + 0.5)) + "%" +
             " bayes_corr_probability=" + std::to_string(static_cast<int>(
                 result.bayes_correlation.probability * 100.0 + 0.5)) + "%" +
             " bayes_corr_evidence_log_odds=" +
