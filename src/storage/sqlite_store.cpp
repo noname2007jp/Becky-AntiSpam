@@ -796,6 +796,100 @@ bool SqliteStore::simulate_evaluation_thresholds(
     return true;
 }
 
+bool SqliteStore::simulate_evaluation_rule_removal(
+    std::vector<RuleCounterfactualMetrics>& metrics,
+    int review_threshold, int spam_threshold, std::string* error) const {
+    metrics.clear();
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "判定閾値の範囲が不正です";
+        return false;
+    }
+
+    std::vector<std::string> candidates;
+    Statement candidate_rows(db_,
+        "SELECT r.rule_id FROM evaluation_rule_findings r "
+        "JOIN evaluation_results e ON e.message_hash=r.message_hash "
+        "WHERE e.actual_label=0 AND e.predicted_verdict=2 AND r.score>0 "
+        "GROUP BY r.rule_id "
+        "ORDER BY COUNT(*) DESC, r.rule_id ASC LIMIT 8");
+    if (!candidate_rows.ok()) {
+        set_error(db_, error, "ルール除外候補SQLを準備できません");
+        return false;
+    }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(candidate_rows.get())) == SQLITE_ROW) {
+        const auto* name = reinterpret_cast<const char*>(
+            sqlite3_column_text(candidate_rows.get(), 0));
+        if (name) candidates.emplace_back(name);
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "ルール除外候補を読み込めません");
+        return false;
+    }
+
+    for (const auto& candidate : candidates) {
+        RuleCounterfactualMetrics result;
+        result.rule = candidate;
+        Statement rows(db_,
+            "SELECT e.actual_label,e.predicted_verdict,e.score,"
+            "COALESCE(SUM(r.score),0),"
+            "COALESCE(MAX(CASE WHEN r.rule_id=?1 THEN r.score ELSE 0 END),0),"
+            "COUNT(r.rule_id) "
+            "FROM evaluation_results e "
+            "LEFT JOIN evaluation_rule_findings r ON r.message_hash=e.message_hash "
+            "WHERE e.actual_label IS NOT NULL GROUP BY e.message_hash");
+        if (!rows.ok()) {
+            set_error(db_, error, "ルール除外シミュレーションSQLを準備できません");
+            return false;
+        }
+        sqlite3_bind_text(rows.get(), 1, candidate.c_str(), -1, SQLITE_TRANSIENT);
+        while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+            const int actual = sqlite3_column_int(rows.get(), 0);
+            const int predicted = sqlite3_column_int(rows.get(), 1);
+            const int stored_score = sqlite3_column_int(rows.get(), 2);
+            const sqlite3_int64 raw_score = sqlite3_column_int64(rows.get(), 3);
+            const int removed_score = sqlite3_column_int(rows.get(), 4);
+            const sqlite3_int64 finding_count = sqlite3_column_int64(rows.get(), 5);
+            if (finding_count <= 0 || (actual != 0 && actual != 1)) continue;
+
+            // Do not infer a counterfactual from old/incomplete diagnostics or
+            // rows whose verdict was overridden independently of the score.
+            const int reconstructed = static_cast<int>(
+                std::clamp<sqlite3_int64>(raw_score, 0, 100));
+            const int baseline_verdict = stored_score >= spam_threshold ? 2 :
+                stored_score >= review_threshold ? 1 : 0;
+            if (reconstructed != stored_score || baseline_verdict != predicted) continue;
+
+            ++result.eligible_samples;
+            const auto adjusted_raw = raw_score - removed_score;
+            const int adjusted_score = static_cast<int>(
+                std::clamp<sqlite3_int64>(adjusted_raw, 0, 100));
+            const int adjusted_verdict = adjusted_score >= spam_threshold ? 2 :
+                adjusted_score >= review_threshold ? 1 : 0;
+            if (actual == 0) {
+                if (adjusted_verdict == 0) ++result.ham_as_ham;
+                else if (adjusted_verdict == 1) ++result.ham_as_review;
+                else ++result.ham_as_spam;
+            } else {
+                if (adjusted_verdict == 0) ++result.spam_as_ham;
+                else if (adjusted_verdict == 1) ++result.spam_as_review;
+                else ++result.spam_as_spam;
+            }
+        }
+        if (rc != SQLITE_DONE) {
+            set_error(db_, error, "ルール除外シミュレーション結果を読み込めません");
+            return false;
+        }
+        metrics.push_back(std::move(result));
+    }
+    return true;
+}
+
 bool SqliteStore::load_model(BayesianModel& model, std::string* error) const {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
