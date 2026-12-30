@@ -163,10 +163,10 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InterlockedExchange(&g_create_stage, 2);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\n");
         control(hwnd,L"STATIC",L"Becky AntiSpam の動作設定",0,18,10,450,22);
-        control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,476,100);
+        control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,452,100);
         g_log=control(hwnd,L"BUTTON",L"通常ログを出力する（operation.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,58,420,22,kLogId);
         g_test=control(hwnd,L"BUTTON",L"詳細テストログを出力する（test-detail.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,84,420,22,kTestId);
-        control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,476,78);
+        control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,452,78);
         control(hwnd,L"STATIC",L"正常：",0,30,166,60,22);
         g_ham_key=control(hwnd,L"EDIT",L"A",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
         control(hwnd,L"STATIC",L"迷惑：",0,170,166,60,22);
@@ -190,7 +190,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus 公開DNSBL（利用条件を満たす場合）"));
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus DQS（キーが必要）"));
         g_local_db=control(hwnd,L"BUTTON",L"ローカルSQLiteリストを使用",BS_AUTOCHECKBOX|WS_TABSTOP,30,449,220,22,kLocalDbId);
-        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN（確認のみ）",BS_AUTOCHECKBOX|WS_TABSTOP,260,449,125,22,kIpDbId);
+        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN（シャドー）",BS_AUTOCHECKBOX|WS_TABSTOP,260,449,125,22,kIpDbId);
         g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,390,449,80,22,kDomainDbId);
         control(hwnd,L"STATIC",L"DQSキー：",0,30,479,75,22);
         g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,476,330,23,kDqsKeyId);
