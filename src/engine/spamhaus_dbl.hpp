@@ -32,4 +32,12 @@ std::vector<std::string> extract_dbl_url_hosts(
 std::string make_spamhaus_dbl_query(
     const std::string& hostname, int provider, const std::string& dqs_key);
 
+// Recognizes only documented positive Spamhaus ZEN A-record answers.
+bool is_spamhaus_zen_listing_answer(const std::string& ipv4) noexcept;
+
+// Builds a Spamhaus ZEN query for a public IPv4 address (provider 1 = public,
+// provider 2 = DQS). Invalid/private addresses are rejected.
+std::string make_spamhaus_zen_query(
+    const std::string& ipv4, int provider, const std::string& dqs_key);
+
 } // namespace beckyas
