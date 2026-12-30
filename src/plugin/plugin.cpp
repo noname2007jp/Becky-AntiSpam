@@ -835,6 +835,41 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
         const int current_spam = (std::clamp)(
             static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"spam_threshold", 60, ini.c_str())),
             current_review + 1, 100);
+        // Leave one positive-score rule out at a time. The store excludes
+        // rows whose saved score/verdict cannot be reconstructed from findings.
+        std::vector<beckyas::RuleCounterfactualMetrics> rule_simulations;
+        std::string rule_simulation_error;
+        if (g_store->simulate_evaluation_rule_removal(
+                rule_simulations, current_review, current_spam, &rule_simulation_error) &&
+            !rule_simulations.empty()) {
+            report += L"\r\n【ルール単独除外シミュレーション】\r\n";
+            report += L"  各ルールの加点だけを個別に0点にした場合（他のルールは現状維持）\r\n";
+            report += L"  ルール | 対象件数 | 正常Spam(現状→除外後) | 正常Review | 正常Ham | 迷惑Ham | 迷惑Review\r\n";
+            for (const auto& item : rule_simulations) {
+                const int bytes = static_cast<int>(item.rule.size());
+                const int needed = bytes > 0
+                    ? MultiByteToWideChar(CP_UTF8, 0, item.rule.data(), bytes, nullptr, 0) : 0;
+                if (needed <= 0) continue;
+                std::wstring name(static_cast<std::size_t>(needed), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, item.rule.data(), bytes, name.data(), needed);
+                const auto reduced = item.ham_spam_before > item.ham_as_spam
+                    ? item.ham_spam_before - item.ham_as_spam : 0;
+                report += L"  " + name + L" | " +
+                    std::to_wstring(item.eligible_samples) + L" | " +
+                    std::to_wstring(item.ham_spam_before) + L"→" +
+                    std::to_wstring(item.ham_as_spam) + L"（-" +
+                    std::to_wstring(reduced) + L"） | " +
+                    std::to_wstring(item.ham_as_review) + L" | " +
+                    std::to_wstring(item.ham_as_ham) + L" | " +
+                    std::to_wstring(item.spam_as_ham) + L" | " +
+                    std::to_wstring(item.spam_as_review) + L"\r\n";
+            }
+            report += L"  ※評価DBのルール加点合計と保存スコアが一致するメールのみ対象。\r\n";
+            report += L"  ※複数ルールの同時変更効果ではありません。設定・学習データは変更しません。\r\n";
+        } else if (!rule_simulation_error.empty()) {
+            operational_log("WARN", "rule counterfactual simulation failed: " + rule_simulation_error);
+        }
+
         std::vector<int> review_candidates{
             (std::max)(0, current_review - 10), current_review,
             (std::min)(99, current_review + 10)};
