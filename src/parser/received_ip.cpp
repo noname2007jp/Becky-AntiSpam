@@ -37,7 +37,8 @@ bool public_ipv4(const std::string& ip) {
 
 std::string extract_trusted_received_ipv4(
     const std::vector<HeaderField>& headers, const std::string& trusted_by_host) {
-    const auto trusted = lower_ascii(trim(trusted_by_host));
+    auto trusted = lower_ascii(trim(trusted_by_host));
+    while (!trusted.empty() && trusted.back() == '.') trusted.pop_back();
     if (trusted.empty() || trusted.size() > 253) return {};
     static const std::regex by_re(R"((?:^|[;\s])by\s+([a-z0-9.-]+))", std::regex::icase);
     static const std::regex ip_re(R"(\[([0-9]{1,3}(?:\.[0-9]{1,3}){3})\])");
@@ -45,8 +46,10 @@ std::string extract_trusted_received_ipv4(
         if (field.name != "received") continue;
         std::smatch by_match;
         const auto value = lower_ascii(field.value);
-        if (!std::regex_search(value, by_match, by_re) || by_match[1].str() != trusted)
-            continue;
+        if (!std::regex_search(value, by_match, by_re)) continue;
+        auto observed_by = by_match[1].str();
+        while (!observed_by.empty() && observed_by.back() == '.') observed_by.pop_back();
+        if (observed_by != trusted) continue;
         // Only the bracketed peer address on this exact trusted hop is used.
         std::smatch ip_match;
         if (!std::regex_search(field.value, ip_match, ip_re)) return {};
