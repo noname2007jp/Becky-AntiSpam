@@ -24,7 +24,7 @@ volatile LONG g_create_stage = 0; // 0=before WM_NCCREATE, 1=WM_NCCREATE, 2=WM_C
 HWND g_window = nullptr, g_log = nullptr, g_test = nullptr, g_ham_key = nullptr, g_spam_key = nullptr;
 HWND g_header = nullptr, g_spf = nullptr, g_dkim = nullptr, g_dmarc = nullptr, g_received = nullptr;
 HWND g_identity = nullptr, g_ip_db = nullptr, g_domain_db = nullptr, g_db_type = nullptr;
-HWND g_dqs_key = nullptr, g_local_db = nullptr, g_authserv = nullptr;
+HWND g_dqs_key = nullptr, g_local_db = nullptr, g_authserv = nullptr, g_received_by = nullptr;
 std::wstring g_dir, g_ini;
 
 void font(HWND h) {
@@ -89,7 +89,7 @@ void load() {
     check(g_identity,L"header_check",L"identity",1);
     wchar_t authserv[256]{};
     GetPrivateProfileStringW(L"header_check",L"trusted_authserv_id",L"",authserv,256,g_ini.c_str());
-    SetWindowTextW(g_authserv,authserv);
+    SetWindowTextW(g_authserv,authserv);\n    wchar_t received_by[256]{};\n    GetPrivateProfileStringW(L"header_check",L"trusted_received_by_host",L"",received_by,256,g_ini.c_str());\n    SetWindowTextW(g_received_by,received_by);
     check(g_ip_db,L"blacklist",L"ip_enabled",0); check(g_domain_db,L"blacklist",L"domain_enabled",0);
     check(g_local_db,L"blacklist",L"local_enabled",1);
     const int type=GetPrivateProfileIntW(L"blacklist",L"provider",0,g_ini.c_str());
@@ -109,7 +109,7 @@ bool save() {
     }
     ham[0]=towupper(ham[0]); spam[0]=towupper(spam[0]);
     GetWindowTextW(g_dqs_key,key,128);
-    wchar_t authserv[256]{}; GetWindowTextW(g_authserv,authserv,256);
+    wchar_t authserv[256]{}, received_by[256]{}; GetWindowTextW(g_authserv,authserv,256); GetWindowTextW(g_received_by,received_by,256);
     const int type=static_cast<int>(SendMessageW(g_db_type,CB_GETCURSEL,0,0));
     auto write_check=[&](const wchar_t* section,const wchar_t* name,HWND h) {
         return WritePrivateProfileStringW(section,name,checked(h)?L"1":L"0",g_ini.c_str())!=FALSE;
@@ -125,7 +125,7 @@ bool save() {
     ok &= write_check(L"header_check",L"dmarc",g_dmarc);
     ok &= write_check(L"header_check",L"received",g_received);
     ok &= write_check(L"header_check",L"identity",g_identity);
-    ok &= WritePrivateProfileStringW(L"header_check",L"trusted_authserv_id",authserv,g_ini.c_str())!=FALSE;
+    ok &= WritePrivateProfileStringW(L"header_check",L"trusted_authserv_id",authserv,g_ini.c_str())!=FALSE;\n    ok &= WritePrivateProfileStringW(L"header_check",L"trusted_received_by_host",received_by,g_ini.c_str())!=FALSE;
     ok &= WritePrivateProfileStringW(L"blacklist",L"provider",type>=0&&type<=2?(type==0?L"0":type==1?L"1":L"2"):L"0",g_ini.c_str())!=FALSE;
     ok &= write_check(L"blacklist",L"ip_enabled",g_ip_db);
     ok &= write_check(L"blacklist",L"domain_enabled",g_domain_db);
@@ -159,16 +159,16 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         InterlockedExchange(&g_create_stage, 2);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE entered.\n");
         control(hwnd,L"STATIC",L"Becky AntiSpam の動作設定",0,18,10,450,22);
-        control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,452,100);
+        control(hwnd,L"BUTTON",L"ログ出力",BS_GROUPBOX,16,36,476,100);
         g_log=control(hwnd,L"BUTTON",L"通常ログを出力する（operation.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,58,420,22,kLogId);
         g_test=control(hwnd,L"BUTTON",L"詳細テストログを出力する（test-detail.log）",BS_AUTOCHECKBOX|WS_TABSTOP,30,84,420,22,kTestId);
-        control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,452,78);
+        control(hwnd,L"BUTTON",L"判定キー",BS_GROUPBOX,16,142,476,78);
         control(hwnd,L"STATIC",L"正常：",0,30,166,60,22);
         g_ham_key=control(hwnd,L"EDIT",L"A",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,88,163,38,23,kHamKeyId);
         control(hwnd,L"STATIC",L"迷惑：",0,170,166,60,22);
         g_spam_key=control(hwnd,L"EDIT",L"S",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,228,163,38,23,kSpamKeyId);
         control(hwnd,L"STATIC",L"メール一覧で選択後に押すと、学習せず評価ラベルを登録",0,30,190,420,18);
-        control(hwnd,L"BUTTON",L"ヘッダー解析",BS_GROUPBOX,16,226,452,144);
+        control(hwnd,L"BUTTON",L"ヘッダー解析",BS_GROUPBOX,16,226,476,144);
         g_header=control(hwnd,L"BUTTON",L"ヘッダー解析を有効にする",BS_AUTOCHECKBOX|WS_TABSTOP,30,247,420,22,kHeaderId);
         g_spf=control(hwnd,L"BUTTON",L"SPF",BS_AUTOCHECKBOX|WS_TABSTOP,42,274,75,22,kSpfId);
         g_dkim=control(hwnd,L"BUTTON",L"DKIM",BS_AUTOCHECKBOX|WS_TABSTOP,126,274,75,22,kDkimId);
@@ -177,25 +177,25 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_identity=control(hwnd,L"BUTTON",L"From / Return-Path / Reply-To整合性",BS_AUTOCHECKBOX|WS_TABSTOP,190,302,255,22,kIdentityId);
         control(hwnd,L"STATIC",L"信頼するauthserv-id：",0,30,335,140,22);
         g_authserv=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,175,332,265,23,kAuthservId);
-        control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,376,452,154);
-        control(hwnd,L"STATIC",L"照会先：",0,30,398,70,22);
-        g_db_type=control(hwnd,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,102,395,340,120,kDbTypeId);
+        control(hwnd,L"STATIC",L"信頼するReceived byホスト名（完全一致）：",0,30,360,270,22);\n        g_received_by=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,300,357,140,23,7124);\n        control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,400,476,154);
+        control(hwnd,L"STATIC",L"照会先：",0,30,422,70,22);
+        g_db_type=control(hwnd,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,102,419,340,120,kDbTypeId);
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"無効（ローカルDBのみ）"));
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus 公開DNSBL（利用条件を満たす場合）"));
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Spamhaus DQS（キーが必要）"));
-        g_local_db=control(hwnd,L"BUTTON",L"ローカルSQLiteリストを使用",BS_AUTOCHECKBOX|WS_TABSTOP,30,425,220,22,kLocalDbId);
-        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN",BS_AUTOCHECKBOX|WS_TABSTOP,260,425,80,22,kIpDbId);
-        g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,345,425,100,22,kDomainDbId);
-        control(hwnd,L"STATIC",L"DQSキー：",0,30,455,75,22);
-        g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,452,330,23,kDqsKeyId);
-        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,488,420,22);
-        control(hwnd,L"BUTTON",L"データ保存先",BS_GROUPBOX,16,536,452,78);
-        control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,555,420,18);
-        control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,580,135,24,kFolderId);
-        control(hwnd,L"BUTTON",L"移行方法",BS_PUSHBUTTON|WS_TABSTOP,178,580,110,24,kMigrationId);
-        control(hwnd,L"BUTTON",L"判定基準の調整...",BS_PUSHBUTTON|WS_TABSTOP,30,625,150,26,kScoringId);
-        control(hwnd,L"BUTTON",L"保存",BS_DEFPUSHBUTTON|WS_TABSTOP,300,675,78,26,kSaveId);
-        control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,675,78,26,kCloseId);
+        g_local_db=control(hwnd,L"BUTTON",L"ローカルSQLiteリストを使用",BS_AUTOCHECKBOX|WS_TABSTOP,30,449,220,22,kLocalDbId);
+        g_ip_db=control(hwnd,L"BUTTON",L"IP：ZEN",BS_AUTOCHECKBOX|WS_TABSTOP,260,449,80,22,kIpDbId);
+        g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,345,449,100,22,kDomainDbId);
+        control(hwnd,L"STATIC",L"DQSキー：",0,30,479,75,22);
+        g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,476,330,23,kDqsKeyId);
+        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,512,420,22);
+        control(hwnd,L"BUTTON",L"データ保存先",BS_GROUPBOX,16,560,476,78);
+        control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,579,420,18);
+        control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,604,135,24,kFolderId);
+        control(hwnd,L"BUTTON",L"移行方法",BS_PUSHBUTTON|WS_TABSTOP,178,604,110,24,kMigrationId);
+        control(hwnd,L"BUTTON",L"判定基準の調整...",BS_PUSHBUTTON|WS_TABSTOP,30,649,150,26,kScoringId);
+        control(hwnd,L"BUTTON",L"保存",BS_DEFPUSHBUTTON|WS_TABSTOP,300,699,78,26,kSaveId);
+        control(hwnd,L"BUTTON",L"閉じる",BS_PUSHBUTTON|WS_TABSTOP,388,699,78,26,kCloseId);
         load();
         InterlockedExchange(&g_create_stage, 3);
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\n");
@@ -215,7 +215,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         g_window=nullptr;g_log=g_test=g_ham_key=g_spam_key=nullptr;
         g_header=g_spf=g_dkim=g_dmarc=g_received=g_identity=nullptr;
-        g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=g_authserv=nullptr;return 0;
+        g_ip_db=g_domain_db=g_db_type=g_dqs_key=g_local_db=g_authserv=g_received_by=nullptr;return 0;
     }
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
