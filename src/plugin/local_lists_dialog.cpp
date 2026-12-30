@@ -245,7 +245,7 @@ void show_local_lists(HINSTANCE instance, HWND owner, const std::wstring& direct
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = list_dialog_proc;
         wc.hInstance = instance;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
         wc.lpszClassName = class_name;
         if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
