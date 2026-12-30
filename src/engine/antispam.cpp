@@ -410,7 +410,7 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
         "ご確認ください", "アクセスしてください", "click here", "follow this link"
     });
     if (url_count > 0 && generic_lure && !action_lure)
-        add(r, "content.generic_lure_url", configured_score(settings_, "content.generic_lure_url", 22), "アカウント・支払い操作を促す表現とURL");
+        add(r, "content.generic_lure_url", configured_score(settings_, "content.generic_lure_url", 0), "アカウント・支払い操作を促す表現とURL");
     if (url_count > 0 && call_to_action && !action_lure)
         add(r, "content.call_to_action_url", configured_score(settings_, "content.call_to_action_url", 8), "操作を促す文言とURL");
     if (settings_.enable_url_rules) {
