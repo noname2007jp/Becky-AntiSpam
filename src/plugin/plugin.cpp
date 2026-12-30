@@ -407,6 +407,18 @@ bool initialize_plugin() {
             classifier_settings.trusted_authserv_id.pop_back();
         else classifier_settings.trusted_authserv_id.clear();
     }
+    wchar_t trusted_received_by[256]{};
+    GetPrivateProfileStringW(L"header_check", L"trusted_received_by_host", L"",
+        trusted_received_by, 256, ini.c_str());
+    const int received_by_bytes = WideCharToMultiByte(CP_UTF8, 0, trusted_received_by, -1,
+        nullptr, 0, nullptr, nullptr);
+    if (received_by_bytes > 1) {
+        classifier_settings.trusted_received_by_host.resize(static_cast<std::size_t>(received_by_bytes));
+        if (WideCharToMultiByte(CP_UTF8, 0, trusted_received_by, -1,
+            classifier_settings.trusted_received_by_host.data(), received_by_bytes, nullptr, nullptr) > 0)
+            classifier_settings.trusted_received_by_host.pop_back();
+        else classifier_settings.trusted_received_by_host.clear();
+    }
     const int blacklist_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
     const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
     const bool blacklist_domain = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
@@ -419,7 +431,9 @@ bool initialize_plugin() {
         " dkim=" + (classifier_settings.enable_dkim_check ? "on" : "off") +
         " dmarc=" + (classifier_settings.enable_dmarc_check ? "on" : "off") +
         " received=" + (classifier_settings.enable_received_analysis ? "on" : "off") +
-        " identity=" + (classifier_settings.enable_identity_analysis ? "on" : "off"));
+        " identity=" + (classifier_settings.enable_identity_analysis ? "on" : "off") +
+        " trusted_received_by_configured=" +
+        (classifier_settings.trusted_received_by_host.empty() ? "no" : "yes"));
     operational_log("INFO", std::string("blacklist settings provider=") +
         std::to_string(blacklist_provider) + " ip=" + (blacklist_ip ? "on" : "off") +
         " domain=" + (blacklist_domain ? "on" : "off") +
