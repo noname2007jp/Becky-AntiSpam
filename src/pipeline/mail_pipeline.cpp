@@ -90,47 +90,47 @@ bool MailPipeline::analyze(const std::string& raw_message,
     if (settings_.enable_local_lists) {
         const auto address = from_address(parsed.message.from);
         const auto from_domain = sender_domain(address);
-        bool matched = false;
+        std::vector<LocalListEntry> entries;
         std::string list_error;
-        for (const auto type : {LocalListType::BlockedSender, LocalListType::BlockedDomain,
-                                LocalListType::MaliciousUrlDomain}) {
-            if (type == LocalListType::BlockedSender && !address.empty()) {
-                if (!store_.has_local_list_entry(type, address, matched, &list_error)) return false;
-                if (matched) result.findings.push_back({"local.blocked_sender", 100, "ローカル迷惑差出人リストに一致"});
-            } else if (type == LocalListType::BlockedDomain && !from_domain.empty()) {
-                if (!store_.has_local_list_entry(type, from_domain, matched, &list_error)) return false;
-                if (matched) result.findings.push_back({"local.blocked_domain", 100, "ローカル迷惑ドメインリストに一致"});
-            } else if (type == LocalListType::MaliciousUrlDomain) {
-                for (const auto& host : extract_dbl_url_hosts(parsed.message.body + "\n" + parsed.message.html_source)) {
-                    std::vector<LocalListEntry> entries;
-                    if (!store_.get_local_list_entries(entries, &list_error)) return false;
-                    for (const auto& entry : entries) {
-                        if (entry.type == type && domain_or_subdomain(host, entry.value)) {
-                            result.findings.push_back({"local.malicious_url_domain", 100, "ローカル悪性URLドメインリストに一致"});
-                            break;
-                        }
-                    }
-                    if (!result.findings.empty() && result.findings.back().rule == "local.malicious_url_domain") break;
-                }
+        if (!store_.get_local_list_entries(entries, &list_error)) return false;
+        bool force_spam = false;
+        for (const auto& entry : entries) {
+            bool match = false;
+            switch (entry.type) {
+            case LocalListType::BlockedSender:
+                match = !address.empty() && address == entry.value;
+                if (match) result.findings.push_back({"local.blocked_sender", 100, "ローカル迷惑差出人リストに一致"});
+                break;
+            case LocalListType::BlockedDomain:
+                match = !from_domain.empty() && domain_or_subdomain(from_domain, entry.value);
+                if (match) result.findings.push_back({"local.blocked_domain", 100, "ローカル迷惑ドメインリストに一致"});
+                break;
+            case LocalListType::MaliciousUrlDomain: {
+                const auto hosts = extract_dbl_url_hosts(parsed.message.body + "\n" + parsed.message.html_source);
+                match = std::any_of(hosts.begin(), hosts.end(), [&](const std::string& host) {
+                    return domain_or_subdomain(host, entry.value);
+                });
+                if (match) result.findings.push_back({"local.malicious_url_domain", 100, "ローカル悪性URLドメインリストに一致"});
+                break;
             }
-        }
-        for (const auto type : {LocalListType::TrustedSender, LocalListType::TrustedDomain}) {
-            if (type == LocalListType::TrustedSender && !address.empty()) {
-                if (!store_.has_local_list_entry(type, address, matched, &list_error)) return false;
-            } else if (type == LocalListType::TrustedDomain && !from_domain.empty()) {
-                if (!store_.has_local_list_entry(type, from_domain, matched, &list_error)) return false;
-            } else matched = false;
-            if (matched) result.findings.push_back({"local.trusted_entry", -10, "ローカル安心リストに一致"});
+            case LocalListType::TrustedSender:
+                match = !address.empty() && address == entry.value;
+                if (match) result.findings.push_back({"local.trusted_sender", -10, "ローカル安心差出人リストに一致"});
+                break;
+            case LocalListType::TrustedDomain:
+                match = !from_domain.empty() && domain_or_subdomain(from_domain, entry.value);
+                if (match) result.findings.push_back({"local.trusted_domain", -10, "ローカル安心ドメインリストに一致"});
+                break;
+            }
+            if (entry.type == LocalListType::BlockedSender ||
+                entry.type == LocalListType::BlockedDomain ||
+                entry.type == LocalListType::MaliciousUrlDomain) force_spam = force_spam || match;
         }
         for (const auto& finding : result.findings) {
             if (finding.rule.rfind("local.", 0) == 0) result.score += finding.score;
         }
         result.score = std::clamp(result.score, 0, 100);
-        if (std::any_of(result.findings.begin(), result.findings.end(), [](const Finding& f) {
-            return f.rule == "local.blocked_sender" || f.rule == "local.blocked_domain" ||
-                   f.rule == "local.malicious_url_domain";
-        })) result.verdict = Verdict::Spam;
-        else if (result.score >= settings_.spam_threshold) result.verdict = Verdict::Spam;
+        if (force_spam || result.score >= settings_.spam_threshold) result.verdict = Verdict::Spam;
         else if (result.score >= settings_.review_threshold) result.verdict = Verdict::Review;
         else result.verdict = Verdict::Ham;
     }
