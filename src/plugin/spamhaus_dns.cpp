@@ -38,7 +38,7 @@ struct DnsQueryContext {
     DblPolicyResult answer{DblDisposition::Error, 0};
 };
 
-DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records) {
+DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records, bool zen = false) {
     if (status == DNS_ERROR_RCODE_NAME_ERROR || status == DNS_INFO_NO_RECORDS)
         return {DblDisposition::NotListed, 0};
     if (status != ERROR_SUCCESS) return {DblDisposition::Error, 0};
@@ -51,7 +51,13 @@ DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records) {
         const std::string ipv4 = std::to_string(octets[0]) + "." +
             std::to_string(octets[1]) + "." + std::to_string(octets[2]) + "." +
             std::to_string(octets[3]);
-        const auto policy = classify_spamhaus_dbl_answer(ipv4);
+        const auto policy = zen
+            ? ((ipv4 == "127.0.0.2" || ipv4 == "127.0.0.3" ||
+                ipv4 == "127.0.0.4" || ipv4 == "127.0.0.9" ||
+                ipv4 == "127.0.0.10" || ipv4 == "127.0.0.11")
+                ? DblPolicyResult{DblDisposition::AddScore, 1}
+                : DblPolicyResult{DblDisposition::Error, 0})
+            : classify_spamhaus_dbl_answer(ipv4);
         if (policy.disposition == DblDisposition::ForceSpam) {
             answer = policy;
             break;
@@ -75,7 +81,7 @@ VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT results) {
         query->answer = {DblDisposition::Error, 0};
     } else {
         query->answer = classify_dns_response(
-            results->QueryStatus, results->pQueryRecords);
+            results->QueryStatus, results->pQueryRecords, query->zen);
         if (results->pQueryRecords) {
             DnsRecordListFree(results->pQueryRecords, DnsFreeRecordList);
             results->pQueryRecords = nullptr;
@@ -84,7 +90,7 @@ VOID WINAPI dns_query_complete(PVOID context, PDNS_QUERY_RESULT results) {
     SetEvent(query->completed);
 }
 
-DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms) {
+DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms, bool zen = false) {
     const int wide_length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
         query_name.c_str(), -1, nullptr, 0);
     if (wide_length <= 0) return {DblDisposition::Error, 0};
@@ -130,7 +136,7 @@ DblPolicyResult query_dns(const std::string& query_name, unsigned int timeout_ms
         return query_context.answer;
     }
 
-    const auto answer = classify_dns_response(status, results.pQueryRecords);
+    const auto answer = classify_dns_response(status, results.pQueryRecords, zen);
     if (results.pQueryRecords)
         DnsRecordListFree(results.pQueryRecords, DnsFreeRecordList);
     CloseHandle(query_context.completed);
@@ -284,6 +290,24 @@ SpamhausDblSummary check_spamhaus_dbl(
 
     summary.force_spam = summary.strict_hits > 0;
     summary.score = static_cast<int>(std::min<std::size_t>(summary.abused_legit_hits, 2)) * 20;
+    return summary;
+}
+
+
+SpamhausZenSummary check_spamhaus_zen(
+    const std::string& public_ipv4, int provider,
+    const std::string& dqs_key, unsigned int timeout_ms) {
+    SpamhausZenSummary summary;
+    const auto query = make_spamhaus_zen_query(public_ipv4, provider, dqs_key);
+    if (query.empty()) return summary;
+    const auto cache_key = sha256_hex(query);
+    DblPolicyResult answer;
+    if (!cached_answer(cache_key, answer)) {
+        answer = query_dns(query, timeout_ms, true);
+        cache_answer(cache_key, answer);
+    }
+    summary.listed = answer.disposition == DblDisposition::AddScore;
+    summary.lookup_error = answer.disposition == DblDisposition::Error;
     return summary;
 }
 
