@@ -138,6 +138,10 @@ public:
                                        std::string* error = nullptr);
     bool get_evaluation_analysis(EvaluationAnalysis& analysis,
                                  std::string* error = nullptr) const;
+    // Reclassify stored evaluation scores with alternate thresholds without modifying data.
+    bool simulate_evaluation_thresholds(int review_threshold, int spam_threshold,
+                                        EvaluationThresholdMetrics& metrics,
+                                        std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
     // Compare current and shadow Bayes probabilities against persisted ground truth.
