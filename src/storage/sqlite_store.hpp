@@ -84,6 +84,7 @@ struct RuleCounterfactualMetrics {
     std::size_t ham_as_ham = 0;
     std::size_t ham_as_review = 0;
     std::size_t ham_as_spam = 0;
+    std::size_t ham_spam_before = 0;
     std::size_t spam_as_ham = 0;
     std::size_t spam_as_review = 0;
     std::size_t spam_as_spam = 0;
