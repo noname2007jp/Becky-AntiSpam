@@ -78,6 +78,17 @@ struct EvaluationAnalysis {
     std::vector<RuleImpact> false_positive_rules;
 };
 
+struct RuleCounterfactualMetrics {
+    std::string rule;
+    std::size_t eligible_samples = 0;
+    std::size_t ham_as_ham = 0;
+    std::size_t ham_as_review = 0;
+    std::size_t ham_as_spam = 0;
+    std::size_t spam_as_ham = 0;
+    std::size_t spam_as_review = 0;
+    std::size_t spam_as_spam = 0;
+};
+
 struct EvaluationThresholdMetrics {
     int review_threshold = 0;
     int spam_threshold = 0;
@@ -145,6 +156,12 @@ public:
     bool simulate_evaluation_thresholds(int review_threshold, int spam_threshold,
                                         EvaluationThresholdMetrics& metrics,
                                         std::string* error = nullptr) const;
+    // Read-only leave-one-rule-out simulation. Only rows whose stored score can
+    // be reconstructed from persisted findings are included.
+    bool simulate_evaluation_rule_removal(
+        std::vector<RuleCounterfactualMetrics>& metrics,
+        int review_threshold, int spam_threshold,
+        std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
     // Compare current and shadow Bayes probabilities against persisted ground truth.
