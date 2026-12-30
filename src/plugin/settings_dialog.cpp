@@ -90,7 +90,8 @@ void load() {
     wchar_t authserv[256]{};
     GetPrivateProfileStringW(L"header_check",L"trusted_authserv_id",L"",authserv,256,g_ini.c_str());
     SetWindowTextW(g_authserv,authserv);
-    wchar_t received_by[256]{};\n    GetPrivateProfileStringW(L"header_check",L"trusted_received_by_host",L"",received_by,256,g_ini.c_str());
+    wchar_t received_by[256]{};
+    GetPrivateProfileStringW(L"header_check",L"trusted_received_by_host",L"",received_by,256,g_ini.c_str());
     SetWindowTextW(g_received_by,received_by);
     check(g_ip_db,L"blacklist",L"ip_enabled",0); check(g_domain_db,L"blacklist",L"domain_enabled",0);
     check(g_local_db,L"blacklist",L"local_enabled",1);
@@ -181,7 +182,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         control(hwnd,L"STATIC",L"信頼するauthserv-id：",0,30,335,140,22);
         g_authserv=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,175,332,265,23,kAuthservId);
         control(hwnd,L"STATIC",L"信頼するReceived byホスト名（完全一致）：",0,30,360,270,22);
-        g_received_by=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,300,357,140,23,7124);\n        control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,400,452,154);
+        g_received_by=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|WS_TABSTOP,300,357,140,23,7124);
+        control(hwnd,L"BUTTON",L"ブラックリストDB",BS_GROUPBOX,16,400,452,154);
         control(hwnd,L"STATIC",L"照会先：",0,30,422,70,22);
         g_db_type=control(hwnd,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,102,419,340,120,kDbTypeId);
         SendMessageW(g_db_type,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"無効（ローカルDBのみ）"));
