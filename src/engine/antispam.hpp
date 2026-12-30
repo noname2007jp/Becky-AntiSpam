@@ -36,6 +36,7 @@ struct Settings {
     std::unordered_map<std::string, int> score_weights;
     bool enable_authentication_rules = true;
     bool enable_url_rules = true;
+    bool enable_local_lists = true;
     bool enable_header_analysis = true;
     bool enable_spf_check = true;
     bool enable_dkim_check = true;
