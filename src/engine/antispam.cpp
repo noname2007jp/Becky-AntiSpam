@@ -432,10 +432,14 @@ Result Filter::classify(const Message& m, const BayesianModel* model) const {
         r.bayes_correlation = model->compare_correlation_adjusted(text);
         if (model->spam_samples() >= 5 && model->ham_samples() >= 5) {
             // Raw Naive Bayes treats overlapping Japanese bigrams as independent
-            // and is severely overconfident on the paired labeled corpus.
-            // Brier score and log-loss measurements favor the adjusted estimate.
+            // and is severely overconfident. The unscaled correlation estimate,
+            // however, is too conservative for recall. The labeled corpus supports
+            // a 2.25x lift, capped by the raw estimate to retain its strong spam signal.
+            constexpr double kCorrelationRecallScale = 2.25;
+            r.bayes_scoring_probability = std::min(r.bayes_probability,
+                std::clamp(r.bayes_correlation.probability * kCorrelationRecallScale, 0.0, 1.0));
             const int bayes_score = static_cast<int>(std::lround(
-                r.bayes_correlation.probability * std::clamp(settings_.bayes_max_score, 0, 100)));
+                r.bayes_scoring_probability * std::clamp(settings_.bayes_max_score, 0, 100)));
             if (bayes_score > 0) add(r, "bayes.probability", bayes_score,
                 "相関補正した学習モデルによる迷惑メール確率");
         }
