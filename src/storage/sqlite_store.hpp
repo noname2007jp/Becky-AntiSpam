@@ -80,6 +80,7 @@ struct EvaluationAnalysis {
 
 struct RuleCounterfactualMetrics {
     std::string rule;
+    int reduction_percent = 0;
     std::size_t eligible_samples = 0;
     std::size_t ham_as_ham = 0;
     std::size_t ham_as_review = 0;
@@ -162,6 +163,10 @@ public:
     bool simulate_evaluation_rule_removal(
         std::vector<RuleCounterfactualMetrics>& metrics,
         int review_threshold, int spam_threshold,
+        std::string* error = nullptr) const;
+    bool simulate_evaluation_rule_reduction(
+        RuleCounterfactualMetrics& metrics, const std::string& rule,
+        int reduction_percent, int review_threshold, int spam_threshold,
         std::string* error = nullptr) const;
     bool load_model(BayesianModel& model, std::string* error = nullptr) const;
     bool get_stats(StoreStats& stats, std::string* error = nullptr) const;
