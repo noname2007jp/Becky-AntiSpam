@@ -357,10 +357,13 @@ int main() {
         raw_correlated_probability) < 1e-12);
     assert(std::abs(correlated_result.bayes_correlation.probability -
         correlation_shadow.probability) < 1e-12);
+    const double expected_scoring_probability = std::min(raw_correlated_probability,
+        std::min(1.0, correlation_shadow.probability * 2.25));
+    assert(std::abs(correlated_result.bayes_scoring_probability -
+        expected_scoring_probability) < 1e-12);
     assert(correlated_result.score == static_cast<int>(
-        std::lround(correlation_shadow.probability * 40.0)));
-    assert(correlated_result.score < 30);
-    assert(correlated_result.verdict == Verdict::Ham);
+        std::lround(expected_scoring_probability * 40.0)));
+    assert(correlated_result.verdict == Verdict::Review);
 
     BayesianModel bounded(3);
     bounded.train("alpha beta gamma", true);
