@@ -812,6 +812,62 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
             }
         }
 
+        // Simulate nearby threshold combinations against the same labeled scores.
+        // This is read-only and never writes settings or changes mail verdicts.
+        const auto ini = g_data_dir / L"settings.ini";
+        wchar_t profile[64] = L"Recommended";
+        GetPrivateProfileStringW(L"scoring", L"active_profile", L"Recommended",
+            profile, static_cast<DWORD>(std::size(profile)), ini.c_str());
+        std::wstring section = L"scoring.profile.";
+        section += profile;
+        const int current_review = std::clamp(
+            static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"review_threshold", 30, ini.c_str())),
+            0, 99);
+        const int current_spam = std::clamp(
+            static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"spam_threshold", 60, ini.c_str())),
+            current_review + 1, 100);
+        std::vector<int> review_candidates{
+            std::max(0, current_review - 10), current_review,
+            std::min(99, current_review + 10)};
+        std::vector<int> spam_candidates{
+            std::max(current_review + 1, current_spam - 10), current_spam,
+            std::min(100, current_spam + 10)};
+        std::sort(review_candidates.begin(), review_candidates.end());
+        review_candidates.erase(std::unique(review_candidates.begin(), review_candidates.end()),
+                                review_candidates.end());
+        std::sort(spam_candidates.begin(), spam_candidates.end());
+        spam_candidates.erase(std::unique(spam_candidates.begin(), spam_candidates.end()),
+                              spam_candidates.end());
+
+        report += L"\r\n【判定閾値シミュレーション】\r\n";
+        report += L"  現行閾値: Review " + std::to_wstring(current_review) +
+            L" / Spam " + std::to_wstring(current_spam) + L"\r\n";
+        report += L"  Review/Spam閾値を前後10点ずつ変えた場合:\r\n";
+        report += L"  Review/Spam | 正常Spam | 正常Review | 迷惑Ham | 迷惑Review\r\n";
+        for (const int review_threshold : review_candidates) {
+            for (const int spam_threshold : spam_candidates) {
+                if (spam_threshold <= review_threshold) continue;
+                beckyas::EvaluationThresholdMetrics simulated;
+                std::string simulation_error;
+                if (!g_store->simulate_evaluation_thresholds(
+                        review_threshold, spam_threshold, simulated, &simulation_error)) {
+                    operational_log("WARN", "threshold simulation failed: " + simulation_error);
+                    continue;
+                }
+                const bool current = review_threshold == current_review &&
+                                     spam_threshold == current_spam;
+                report += current ? L"* " : L"  ";
+                report += std::to_wstring(review_threshold) + L"/" +
+                    std::to_wstring(spam_threshold) + L" | " +
+                    std::to_wstring(simulated.ham_as_spam) + L" | " +
+                    std::to_wstring(simulated.ham_as_review) + L" | " +
+                    std::to_wstring(simulated.spam_as_ham) + L" | " +
+                    std::to_wstring(simulated.spam_as_review) + L"\r\n";
+            }
+        }
+        report += L"  * は現行設定。評価済みメールの保存スコアを再分類した参考値です。\r\n";
+        report += L"  設定・学習データ・メール本文は変更しません。\r\n";
+
         MessageBoxW(hwnd, report.c_str(), L"Becky AntiSpam - 評価結果",
                     MB_OK | MB_ICONINFORMATION);
     } catch (...) {
