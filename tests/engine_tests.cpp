@@ -75,6 +75,13 @@ int main() {
            "sub.example.com.dbl.spamhaus.org");
     assert(make_spamhaus_dbl_query("sub.example.com", 2, "sample-key") ==
            "sub.example.com.sample-key.dbl.dq.spamhaus.net");
+    for (const auto* answer : {"127.0.0.2", "127.0.0.3", "127.0.0.4",
+                               "127.0.0.9", "127.0.0.10", "127.0.0.11"})
+        assert(is_spamhaus_zen_listing_answer(answer));
+    for (const auto* answer : {"127.0.0.1", "127.0.0.5", "127.0.1.2", "192.0.2.1"})
+        assert(!is_spamhaus_zen_listing_answer(answer));
+    assert(make_spamhaus_zen_query("1.2.3.4", 1, "") ==
+           "4.3.2.1.zen.spamhaus.org");
     assert(make_spamhaus_zen_query("8.8.8.8", 1, "") ==
            "8.8.8.8.zen.spamhaus.org");
     assert(make_spamhaus_zen_query("8.8.8.8", 2, "sample-key") ==
