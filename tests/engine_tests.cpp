@@ -709,9 +709,9 @@ int main() {
         ParsedMail local_parsed;
         Result local_result;
         const std::string locally_blocked_mail =
-            "From: blocked@example.test\\r\\n"
-            "Subject: ordinary notice\\r\\n"
-            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "From: blocked@example.test\r\n"
+            "Subject: ordinary notice\r\n"
+            "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
             "通常のお知らせです";
         assert(pipeline.analyze(locally_blocked_mail, local_parsed, local_result, &error));
         assert(local_result.verdict == Verdict::Spam);
