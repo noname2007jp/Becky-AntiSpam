@@ -891,6 +891,83 @@ bool SqliteStore::simulate_evaluation_rule_removal(
     return true;
 }
 
+
+bool SqliteStore::simulate_evaluation_rule_reduction(
+    RuleCounterfactualMetrics& metrics, const std::string& rule,
+    int reduction_percent, int review_threshold, int spam_threshold,
+    std::string* error) const {
+    metrics = {};
+    metrics.rule = rule;
+    metrics.reduction_percent = reduction_percent;
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (rule.empty() || reduction_percent < 0 || reduction_percent > 100 ||
+        review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "ルールまたは判定閾値の指定が不正です";
+        return false;
+    }
+
+    Statement rows(db_,
+        "SELECT e.actual_label,e.predicted_verdict,e.score,"
+        "COALESCE(SUM(r.score),0),"
+        "COALESCE(MAX(CASE WHEN r.rule_id=?1 THEN r.score ELSE 0 END),0),"
+        "COUNT(r.rule_id) "
+        "FROM evaluation_results e "
+        "LEFT JOIN evaluation_rule_findings r ON r.message_hash=e.message_hash "
+        "WHERE e.actual_label IS NOT NULL GROUP BY e.message_hash");
+    if (!rows.ok()) {
+        set_error(db_, error, "段階的ルール削減シミュレーションSQLを準備できません");
+        return false;
+    }
+    sqlite3_bind_text(rows.get(), 1, rule.c_str(), -1, SQLITE_TRANSIENT);
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(rows.get())) == SQLITE_ROW) {
+        const int actual = sqlite3_column_int(rows.get(), 0);
+        const int predicted = sqlite3_column_int(rows.get(), 1);
+        const int stored_score = sqlite3_column_int(rows.get(), 2);
+        const sqlite3_int64 raw_score = sqlite3_column_int64(rows.get(), 3);
+        const int rule_score = sqlite3_column_int(rows.get(), 4);
+        const sqlite3_int64 finding_count = sqlite3_column_int64(rows.get(), 5);
+        if (finding_count <= 0 || (actual != 0 && actual != 1)) continue;
+
+        // Only reconstructable score-based verdicts are eligible. This excludes
+        // forced verdicts and older/incomplete diagnostics from counterfactuals.
+        const int reconstructed = static_cast<int>(
+            std::clamp<sqlite3_int64>(raw_score, 0, 100));
+        const int baseline_verdict = stored_score >= spam_threshold ? 2 :
+            stored_score >= review_threshold ? 1 : 0;
+        if (reconstructed != stored_score || baseline_verdict != predicted) continue;
+
+        ++metrics.eligible_samples;
+        if (actual == 0 && predicted == 2) ++metrics.ham_spam_before;
+
+        const int reduced_points = static_cast<int>(
+            (static_cast<sqlite3_int64>(rule_score) * reduction_percent) / 100);
+        const auto adjusted_raw = raw_score - reduced_points;
+        const int adjusted_score = static_cast<int>(
+            std::clamp<sqlite3_int64>(adjusted_raw, 0, 100));
+        const int adjusted_verdict = adjusted_score >= spam_threshold ? 2 :
+            adjusted_score >= review_threshold ? 1 : 0;
+        if (actual == 0) {
+            if (adjusted_verdict == 0) ++metrics.ham_as_ham;
+            else if (adjusted_verdict == 1) ++metrics.ham_as_review;
+            else ++metrics.ham_as_spam;
+        } else {
+            if (adjusted_verdict == 0) ++metrics.spam_as_ham;
+            else if (adjusted_verdict == 1) ++metrics.spam_as_review;
+            else ++metrics.spam_as_spam;
+        }
+    }
+    if (rc != SQLITE_DONE) {
+        set_error(db_, error, "段階的ルール削減シミュレーション結果を読み込めません");
+        return false;
+    }
+    return true;
+}
+
 bool SqliteStore::load_model(BayesianModel& model, std::string* error) const {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
