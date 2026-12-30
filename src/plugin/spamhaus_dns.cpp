@@ -303,7 +303,27 @@ SpamhausZenSummary check_spamhaus_zen(
     const auto cache_key = sha256_hex(query);
     DblPolicyResult answer;
     if (!cached_answer(cache_key, answer)) {
-        answer = query_dns(query, timeout_ms, true);
+        unsigned int active = 0;
+        {
+            std::lock_guard<std::mutex> lifecycle(g_lifecycle_mutex);
+            if (g_shutting_down) {
+                summary.lookup_error = true;
+                return summary;
+            }
+            active = g_active_workers.load();
+            while (active < kMaxWorkers &&
+                   !g_active_workers.compare_exchange_weak(active, active + 1)) {}
+        }
+        if (active >= kMaxWorkers) {
+            summary.lookup_error = true;
+            return summary;
+        }
+        try {
+            answer = query_dns(query, timeout_ms, true);
+        } catch (...) {
+            answer = {DblDisposition::Error, 0};
+        }
+        worker_finished();
         cache_answer(cache_key, answer);
     }
     summary.listed = answer.disposition == DblDisposition::AddScore;
