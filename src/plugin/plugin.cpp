@@ -423,6 +423,7 @@ bool initialize_plugin() {
     const bool blacklist_ip = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
     const bool blacklist_domain = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
     const bool blacklist_local = GetPrivateProfileIntW(L"blacklist", L"local_enabled", 1, ini.c_str()) != 0;
+    classifier_settings.enable_local_lists = blacklist_local;
     operational_log("INFO", std::string("header settings enabled=") +
         (classifier_settings.enable_header_analysis ? "on" : "off") +
         " trusted_authserv_configured=" +
