@@ -885,6 +885,10 @@ void reclassify_selected_messages() {
     int dbl_provider = 0;
     bool dbl_enabled = false;
     std::string dqs_key;
+    int review_threshold = 30;
+    int spam_threshold = 60;
+    std::size_t ham_samples = 0;
+    std::size_t spam_samples = 0;
     try {
         {
             std::lock_guard<std::mutex> lock(g_mutex);
@@ -917,6 +921,22 @@ void reclassify_selected_messages() {
             dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
             dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
             if (dbl_enabled && dbl_provider == 2) dqs_key = read_spamhaus_dqs_key(ini);
+
+            wchar_t profile[64] = L"Recommended";
+            GetPrivateProfileStringW(L"scoring", L"active_profile", L"Recommended",
+                profile, static_cast<DWORD>(std::size(profile)), ini.c_str());
+            std::wstring scoring_section = L"scoring.profile.";
+            scoring_section += profile;
+            review_threshold = (std::clamp)(
+                static_cast<int>(GetPrivateProfileIntW(
+                    scoring_section.c_str(), L"review_threshold", 30, ini.c_str())), 0, 99);
+            spam_threshold = (std::clamp)(
+                static_cast<int>(GetPrivateProfileIntW(
+                    scoring_section.c_str(), L"spam_threshold", 60, ini.c_str())),
+                review_threshold + 1, 100);
+            const auto& model = g_pipeline->model();
+            ham_samples = model.ham_samples();
+            spam_samples = model.spam_samples();
         }
 
         if (messages.empty()) {
@@ -927,6 +947,19 @@ void reclassify_selected_messages() {
         }
 
         std::size_t spam = 0, review = 0, ham = 0, failed = 0, lookup_incomplete = 0;
+        std::wstring detail_report;
+        std::size_t detailed_messages = 0;
+        const auto to_wide = [](const std::string& value) {
+            if (value.empty()) return std::wstring{};
+            const int needed = MultiByteToWideChar(CP_UTF8, 0, value.data(),
+                static_cast<int>(value.size()), nullptr, 0);
+            if (needed <= 0) return std::wstring(L"(文字列変換不可)");
+            std::wstring converted(static_cast<std::size_t>(needed), L'\0');
+            MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()),
+                                converted.data(), needed);
+            for (auto& ch : converted) if (ch == L'\r' || ch == L'\n') ch = L' ';
+            return converted;
+        };
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
         for (const auto& raw : messages) {
             beckyas::ParsedMail parsed;
@@ -975,17 +1008,61 @@ void reclassify_selected_messages() {
             if (result.verdict == beckyas::Verdict::Spam) ++spam;
             else if (result.verdict == beckyas::Verdict::Review) ++review;
             else ++ham;
+
+            // Show a bounded per-message explanation in this local dialog only.
+            if (detailed_messages < 10) {
+                const wchar_t* verdict_name =
+                    result.verdict == beckyas::Verdict::Spam ? L"Spam" :
+                    result.verdict == beckyas::Verdict::Review ? L"Review" : L"Ham";
+                detail_report += L"\r\n【" + std::to_wstring(detailed_messages + 1) +
+                    L"】" + to_wide(parsed.message.subject) + L"\r\n";
+                detail_report += L"  判定: " + std::wstring(verdict_name) +
+                    L" / スコア: " + std::to_wstring(result.score) +
+                    L" / Bayes確率: " +
+                    std::to_wstring(static_cast<int>(result.bayes_probability * 100.0 + 0.5)) +
+                    L"%\r\n";
+                detail_report += L"  Spam閾値まで: " +
+                    std::to_wstring((std::max)(0, spam_threshold - result.score)) +
+                    L"点 / 学習件数: 正常 " + std::to_wstring(ham_samples) +
+                    L"・迷惑 " + std::to_wstring(spam_samples) + L"\r\n";
+                if (result.findings.empty()) {
+                    detail_report += L"  検出ルール: なし\r\n";
+                } else {
+                    detail_report += L"  検出ルール:\r\n";
+                    std::size_t shown_findings = 0;
+                    for (const auto& finding : result.findings) {
+                        if (shown_findings++ >= 4) break;
+                        detail_report += L"    " + to_wide(finding.rule) + L" (" +
+                            (finding.score >= 0 ? L"+" : L"") +
+                            std::to_wstring(finding.score) + L"): " +
+                            to_wide(finding.reason) + L"\r\n";
+                    }
+                    if (result.findings.size() > 4)
+                        detail_report += L"    …ほか " +
+                            std::to_wstring(result.findings.size() - 4) + L" ルール\r\n";
+                }
+                ++detailed_messages;
+            }
         }
         if (!dqs_key.empty()) SecureZeroMemory(dqs_key.data(), dqs_key.size());
 
-        const std::wstring summary =
+        std::wstring summary =
             L"選択メール: " + std::to_wstring(messages.size()) + L" 件\r\n" +
             L"迷惑メール (Spam): " + std::to_wstring(spam) + L" 件\r\n" +
             L"要確認 (Review): " + std::to_wstring(review) + L" 件\r\n" +
             L"正常 (Ham): " + std::to_wstring(ham) + L" 件\r\n" +
             L"判定エラー: " + std::to_wstring(failed) + L" 件\r\n" +
-            L"DBL照会未完了: " + std::to_wstring(lookup_incomplete) + L" 件\r\n\r\n" +
+            L"DBL照会未完了: " + std::to_wstring(lookup_incomplete) + L" 件\r\n" +
+            L"判定閾値: Review " + std::to_wstring(review_threshold) +
+            L" / Spam " + std::to_wstring(spam_threshold) + L"\r\n" +
+            L"Bayes学習件数: 正常 " + std::to_wstring(ham_samples) +
+            L" / 迷惑 " + std::to_wstring(spam_samples) + L"\r\n\r\n" +
             L"メールの移動・削除・学習・内容変更は行っていません。";
+        if (!detail_report.empty()) {
+            summary += L"\r\n\r\n【メール別の判定詳細（最大10件）】" + detail_report;
+            if (messages.size() > detailed_messages)
+                summary += L"\r\n\r\n※ 詳細表示は先頭10件までです。";
+        }
         MessageBoxW(nullptr, summary.c_str(), L"Becky AntiSpam - 再判定",
                     MB_OK | ((failed || lookup_incomplete) ? MB_ICONWARNING : MB_ICONINFORMATION));
     } catch (...) {
