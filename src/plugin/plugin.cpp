@@ -995,6 +995,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         const auto ini = g_data_dir / L"settings.ini";
         const int dbl_provider = GetPrivateProfileIntW(L"blacklist", L"provider", 0, ini.c_str());
         const bool dbl_enabled = GetPrivateProfileIntW(L"blacklist", L"domain_enabled", 0, ini.c_str()) != 0;
+        const bool zen_shadow_enabled = GetPrivateProfileIntW(L"blacklist", L"ip_enabled", 0, ini.c_str()) != 0;
         const bool ai_shadow_enabled =
             GetPrivateProfileIntW(L"ai", L"shadow_enabled", 0, ini.c_str()) != 0;
         lock.unlock(); // Never hold the pipeline mutex while waiting for DNS or local AI.
@@ -1050,6 +1051,27 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
                 }
             }
         }
+        beckyas::SpamhausZenSummary zen;
+        if (zen_shadow_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+            const auto peer_ip = g_pipeline->trusted_received_peer_ip();
+            if (!peer_ip.empty()) {
+                auto key = dbl_provider == 2
+                    ? read_spamhaus_dqs_key(ini) : std::string{};
+                if (dbl_provider == 2 && key.empty()) {
+                    zen.lookup_error = true;
+                } else {
+                    zen = beckyas::check_spamhaus_zen(peer_ip, dbl_provider, key, 1200);
+                }
+                if (!key.empty()) SecureZeroMemory(key.data(), key.size());
+            }
+        }
+        test_log("INFO", std::string("spamhaus-zen shadow listed=") +
+            (zen.listed ? "yes" : "no") +
+            " lookup_error=" + (zen.lookup_error ? "yes" : "no") +
+            " trusted_peer_found=" +
+            (g_pipeline && !g_pipeline->trusted_received_peer_ip().empty() ? "yes" : "no") +
+            " production_verdict_unchanged=yes");
+
         lock.lock();
 
 
