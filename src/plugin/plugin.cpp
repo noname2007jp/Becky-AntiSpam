@@ -870,6 +870,45 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
             operational_log("WARN", "rule counterfactual simulation failed: " + rule_simulation_error);
         }
 
+        // Read-only staged reductions for the three highest-interest scoring rules.
+        // Percentages describe how much of that rule's positive contribution is removed.
+        const std::vector<std::string> staged_rules{
+            "bayes.probability", "content.generic_lure_url", "url.ip_literal"};
+        const std::vector<int> reduction_levels{25, 50, 75, 100};
+        report += L"\r\n【主要ルール段階的加点削減シミュレーション】\r\n";
+        report += L"  各ルールの加点を指定割合だけ減らした場合（他ルールは現状維持）\r\n";
+        report += L"  ルール | 削減率 | 対象件数 | 正常Spam | 正常Review | 正常Ham | 迷惑Ham | 迷惑Review | 迷惑Spam\r\n";
+        bool staged_simulation_failed = false;
+        for (const auto& rule : staged_rules) {
+            for (const int reduction : reduction_levels) {
+                beckyas::RuleCounterfactualMetrics item;
+                std::string staged_error;
+                if (!g_store->simulate_evaluation_rule_reduction(
+                        item, rule, reduction, current_review, current_spam, &staged_error)) {
+                    operational_log("WARN", "staged rule reduction simulation failed: " + staged_error);
+                    staged_simulation_failed = true;
+                    break;
+                }
+                const int bytes = static_cast<int>(item.rule.size());
+                const int needed = bytes > 0
+                    ? MultiByteToWideChar(CP_UTF8, 0, item.rule.data(), bytes, nullptr, 0) : 0;
+                if (needed <= 0) continue;
+                std::wstring name(static_cast<std::size_t>(needed), L'\0');
+                MultiByteToWideChar(CP_UTF8, 0, item.rule.data(), bytes, name.data(), needed);
+                report += L"  " + name + L" | " + std::to_wstring(reduction) + L"% | " +
+                    std::to_wstring(item.eligible_samples) + L" | " +
+                    std::to_wstring(item.ham_as_spam) + L" | " +
+                    std::to_wstring(item.ham_as_review) + L" | " +
+                    std::to_wstring(item.ham_as_ham) + L" | " +
+                    std::to_wstring(item.spam_as_ham) + L" | " +
+                    std::to_wstring(item.spam_as_review) + L" | " +
+                    std::to_wstring(item.spam_as_spam) + L"\r\n";
+            }
+            if (staged_simulation_failed) break;
+        }
+        report += L"  ※保存スコアをルール加点合計から再構成できる評価メールのみ対象。\r\n";
+        report += L"  ※強制Spam判定・不完全な診断データは対象外。設定・学習データ・メールは変更しません。\r\n";
+
         std::vector<int> review_candidates{
             (std::max)(0, current_review - 10), current_review,
             (std::min)(99, current_review + 10)};
