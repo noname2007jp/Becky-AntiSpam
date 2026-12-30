@@ -704,6 +704,19 @@ int main() {
         SqliteStore pipeline_store(pipeline_path);
         MailPipeline pipeline(pipeline_store);
         assert(pipeline.initialize(&error));
+        assert(pipeline_store.add_local_list_entry(LocalListType::BlockedSender,
+            "blocked@example.test", "pipeline test", &error));
+        ParsedMail local_parsed;
+        Result local_result;
+        const std::string locally_blocked_mail =
+            "From: blocked@example.test\\r\\n"
+            "Subject: ordinary notice\\r\\n"
+            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "通常のお知らせです";
+        assert(pipeline.analyze(locally_blocked_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(std::any_of(local_result.findings.begin(), local_result.findings.end(),
+            [](const Finding& finding) { return finding.rule == "local.blocked_sender"; }));
         for (int i = 0; i < 6; ++i) {
             const auto spam_mail =
                 "Message-ID: <spam" + std::to_string(i) + "@example.test>\r\n"
