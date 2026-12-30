@@ -1053,7 +1053,7 @@ int WINAPI BKC_OnBeforeFilter2(LPCSTR message, LPCSTR, int* action, char** param
         }
         beckyas::SpamhausZenSummary zen;
         if (zen_shadow_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
-            const auto peer_ip = g_pipeline->trusted_received_peer_ip();
+            const auto peer_ip = parsed.trusted_received_peer_ipv4;
             if (!peer_ip.empty()) {
                 auto key = dbl_provider == 2
                     ? read_spamhaus_dqs_key(ini) : std::string{};
