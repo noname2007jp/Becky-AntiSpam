@@ -13,6 +13,21 @@ namespace beckyas {
 
 enum class TrainStatus { Trained, Reclassified, Duplicate, Error };
 
+enum class LocalListType : int {
+    TrustedSender = 0,
+    TrustedDomain = 1,
+    BlockedSender = 2,
+    BlockedDomain = 3,
+    MaliciousUrlDomain = 4
+};
+
+struct LocalListEntry {
+    LocalListType type = LocalListType::BlockedSender;
+    std::string value;
+    std::string note;
+    std::int64_t created_utc = 0;
+};
+
 struct StoreStats {
     std::size_t spam_samples = 0;
     std::size_t ham_samples = 0;
@@ -118,6 +133,16 @@ public:
     // Rows without a shadow probability (older evaluations) are excluded.
     bool get_bayes_probability_metrics(BayesProbabilityMetrics& metrics,
                                        std::string* error = nullptr) const;
+
+    // Local sender/domain/URL-domain lists. Values are normalized to lowercase ASCII.
+    bool add_local_list_entry(LocalListType type, const std::string& value,
+                              const std::string& note = {}, std::string* error = nullptr);
+    bool remove_local_list_entry(LocalListType type, const std::string& value,
+                                 std::string* error = nullptr);
+    bool has_local_list_entry(LocalListType type, const std::string& value,
+                              bool& found, std::string* error = nullptr) const;
+    bool get_local_list_entries(std::vector<LocalListEntry>& entries,
+                                std::string* error = nullptr) const;
 
     // Removes rare/excess vocabulary and receipts older than receipt_retention_days.
     bool compact(std::size_t max_vocabulary,
