@@ -531,6 +531,13 @@ int main() {
     assert(std::abs(probability_metrics.current_log_loss - expected_current_log_loss) < 1e-12);
     assert(std::abs(probability_metrics.correlation_log_loss - expected_corr_log_loss) < 1e-12);
 
+    // Staged rule-reduction simulation is read-only and uses persisted findings.
+    EvaluationDiagnostics staged_diagnostics;
+    staged_diagnostics.findings.push_back({"bayes.probability", 40, "Bayes contribution"});
+    staged_diagnostics.findings.push_back({"content.generic_lure_url", 16, "Generic lure URL"});
+    staged_diagnostics.findings.push_back({"url.ip_literal", 16, "IP literal URL"});
+    assert(store.record_evaluation_diagnostics(spam_hash, staged_diagnostics, &error));
+
     const std::string false_positive_hash = ham_hash;
     assert(store.record_evaluation_result(false_positive_hash, false, 2, 85, 0.97, 2, 1,
         0.70, 1.5, 4, &error));
@@ -569,6 +576,19 @@ int main() {
     assert(threshold_metrics.spam_as_review == 0);
     assert(threshold_metrics.spam_as_spam == 1);
     assert(!store.simulate_evaluation_thresholds(60, 30, threshold_metrics, &error));
+
+    RuleCounterfactualMetrics staged_metrics;
+    assert(store.simulate_evaluation_rule_reduction(
+        staged_metrics, "bayes.probability", 50, 30, 60, &error));
+    assert(staged_metrics.eligible_samples == 1);
+    assert(staged_metrics.reduction_percent == 50);
+    assert(staged_metrics.spam_as_review == 1);
+    assert(staged_metrics.spam_as_spam == 0);
+    assert(store.simulate_evaluation_rule_reduction(
+        staged_metrics, "content.generic_lure_url", 50, 30, 60, &error));
+    assert(staged_metrics.spam_as_spam == 1);
+    assert(!store.simulate_evaluation_rule_reduction(
+        staged_metrics, "bayes.probability", 150, 30, 60, &error));
 
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
