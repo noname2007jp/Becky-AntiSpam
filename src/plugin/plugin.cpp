@@ -350,10 +350,10 @@ bool initialize_plugin() {
     scoring_section += scoring_profile;
     classifier_settings.review_threshold = (std::clamp)(
         static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"review_threshold", 30, ini.c_str())), 0, 99);
-    classifier_settings.spam_threshold = std::clamp(
+    classifier_settings.spam_threshold = (std::clamp)(
         static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"spam_threshold", 60, ini.c_str())),
         classifier_settings.review_threshold + 1, 100);
-    classifier_settings.bayes_max_score = std::clamp(
+    classifier_settings.bayes_max_score = (std::clamp)(
         static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), L"bayes_max_score", 40, ini.c_str())), 0, 100);
     struct ScoreSetting { const char* id; const wchar_t* key; int fallback; };
     static constexpr ScoreSetting score_settings[] = {
@@ -378,7 +378,7 @@ bool initialize_plugin() {
         {"url.multiple", L"url_multiple", 8}
     };
     for (const auto& item : score_settings) {
-        const int value = std::clamp(
+        const int value = (std::clamp)(
             static_cast<int>(GetPrivateProfileIntW(scoring_section.c_str(), item.key, item.fallback, ini.c_str())), 0, 100);
         classifier_settings.score_weights[item.id] = value;
     }
@@ -820,18 +820,18 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
             profile, static_cast<DWORD>(std::size(profile)), ini.c_str());
         std::wstring section = L"scoring.profile.";
         section += profile;
-        const int current_review = std::clamp(
+        const int current_review = (std::clamp)(
             static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"review_threshold", 30, ini.c_str())),
             0, 99);
-        const int current_spam = std::clamp(
+        const int current_spam = (std::clamp)(
             static_cast<int>(GetPrivateProfileIntW(section.c_str(), L"spam_threshold", 60, ini.c_str())),
             current_review + 1, 100);
         std::vector<int> review_candidates{
             (std::max)(0, current_review - 10), current_review,
             (std::min)(99, current_review + 10)};
         std::vector<int> spam_candidates{
-            std::max(current_review + 1, current_spam - 10), current_spam,
-            std::min(100, current_spam + 10)};
+            (std::max)(current_review + 1, current_spam - 10), current_spam,
+            (std::min)(100, current_spam + 10)};
         std::sort(review_candidates.begin(), review_candidates.end());
         review_candidates.erase(std::unique(review_candidates.begin(), review_candidates.end()),
                                 review_candidates.end());
