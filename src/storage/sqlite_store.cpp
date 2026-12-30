@@ -725,7 +725,10 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
     a.false_positive_paired_avg_shadow=v(19);
     Statement rules(db_,
         "SELECT r.rule_id,COUNT(*),SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END),"
-        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END) "
+        "SUM(CASE WHEN e.predicted_verdict=1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score>0 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score>0 THEN r.score ELSE 0 END),"
+        "SUM(CASE WHEN e.predicted_verdict=2 AND r.score=0 THEN 1 ELSE 0 END) "
         "FROM evaluation_rule_findings r JOIN evaluation_results e ON e.message_hash=r.message_hash "
         "WHERE e.actual_label=0 GROUP BY r.rule_id "
         "ORDER BY SUM(CASE WHEN e.predicted_verdict=2 THEN 1 ELSE 0 END) DESC,"
@@ -737,6 +740,9 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
         if(p)x.rule=p;x.ham_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),1)));
         x.false_positive_spam_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),2)));
         x.false_positive_review_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),3)));
+        x.false_positive_spam_positive_score_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),4)));
+        x.false_positive_spam_positive_score_total=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),5)));
+        x.false_positive_spam_zero_score_hits=static_cast<std::size_t>(std::max(0,sqlite3_column_int(rules.get(),6)));
         a.false_positive_rules.push_back(std::move(x));
     }
     if(rc!=SQLITE_DONE){set_error(db_,error,"誤判定ルール分析を読み込めません");return false;}
