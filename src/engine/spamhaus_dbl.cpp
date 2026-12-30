@@ -80,6 +80,13 @@ std::string make_spamhaus_dbl_query(
 }
 
 
+
+bool is_spamhaus_zen_listing_answer(const std::string& ipv4) noexcept {
+    return ipv4 == "127.0.0.2" || ipv4 == "127.0.0.3" ||
+        ipv4 == "127.0.0.4" || ipv4 == "127.0.0.9" ||
+        ipv4 == "127.0.0.10" || ipv4 == "127.0.0.11";
+}
+
 std::string make_spamhaus_zen_query(
     const std::string& ipv4, int provider, const std::string& dqs_key) {
     static const std::regex ip_pattern(
