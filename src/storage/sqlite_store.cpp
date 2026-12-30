@@ -743,6 +743,53 @@ bool SqliteStore::get_evaluation_analysis(EvaluationAnalysis& a,std::string* err
     return true;
 }
 
+bool SqliteStore::simulate_evaluation_thresholds(
+    int review_threshold, int spam_threshold,
+    EvaluationThresholdMetrics& metrics, std::string* error) const {
+    metrics = {};
+    metrics.review_threshold = review_threshold;
+    metrics.spam_threshold = spam_threshold;
+    if (!db_) {
+        if (error) *error = "データベースが開かれていません";
+        return false;
+    }
+    if (review_threshold < 0 || review_threshold > 99 ||
+        spam_threshold <= review_threshold || spam_threshold > 100) {
+        if (error) *error = "判定閾値の範囲が不正です";
+        return false;
+    }
+    Statement rows(db_,
+        "SELECT "
+        "SUM(CASE WHEN actual_label=0 AND score<?1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=0 AND score>=?1 AND score<?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=0 AND score>=?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score<?1 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score>=?1 AND score<?2 THEN 1 ELSE 0 END),"
+        "SUM(CASE WHEN actual_label=1 AND score>=?2 THEN 1 ELSE 0 END) "
+        "FROM evaluation_results WHERE actual_label IS NOT NULL");
+    if (!rows.ok()) {
+        set_error(db_, error, "閾値シミュレーションSQLを準備できません");
+        return false;
+    }
+    sqlite3_bind_int(rows.get(), 1, review_threshold);
+    sqlite3_bind_int(rows.get(), 2, spam_threshold);
+    if (sqlite3_step(rows.get()) != SQLITE_ROW) {
+        set_error(db_, error, "閾値シミュレーション結果を読み込めません");
+        return false;
+    }
+    const auto count = [&](int column) {
+        return static_cast<std::size_t>(
+            std::max<sqlite3_int64>(0, sqlite3_column_int64(rows.get(), column)));
+    };
+    metrics.ham_as_ham = count(0);
+    metrics.ham_as_review = count(1);
+    metrics.ham_as_spam = count(2);
+    metrics.spam_as_ham = count(3);
+    metrics.spam_as_review = count(4);
+    metrics.spam_as_spam = count(5);
+    return true;
+}
+
 bool SqliteStore::load_model(BayesianModel& model, std::string* error) const {
     if (!db_) {
         if (error) *error = "データベースが開かれていません";
