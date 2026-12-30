@@ -558,6 +558,17 @@ int main() {
     assert(evaluation_analysis.false_positive_rules[0].rule == "brand.domain_mismatch");
     assert(evaluation_analysis.false_positive_rules[0].false_positive_spam_hits == 1);
 
+    // Threshold simulation reuses stored scores without changing labels or training.
+    EvaluationThresholdMetrics threshold_metrics;
+    assert(store.simulate_evaluation_thresholds(30, 60, threshold_metrics, &error));
+    assert(threshold_metrics.ham_as_ham == 1);
+    assert(threshold_metrics.ham_as_review == 0);
+    assert(threshold_metrics.ham_as_spam == 1);
+    assert(threshold_metrics.spam_as_ham == 0);
+    assert(threshold_metrics.spam_as_review == 0);
+    assert(threshold_metrics.spam_as_spam == 1);
+    assert(!store.simulate_evaluation_thresholds(60, 30, threshold_metrics, &error));
+
     StoreStats after_labels;
     assert(store.get_stats(after_labels, &error));
     assert(after_labels.spam_samples == stats.spam_samples);
