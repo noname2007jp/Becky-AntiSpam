@@ -53,9 +53,7 @@ DblPolicyResult classify_dns_response(DNS_STATUS status, PDNS_RECORD records, bo
             std::to_string(octets[1]) + "." + std::to_string(octets[2]) + "." +
             std::to_string(octets[3]);
         const auto policy = zen
-            ? ((ipv4 == "127.0.0.2" || ipv4 == "127.0.0.3" ||
-                ipv4 == "127.0.0.4" || ipv4 == "127.0.0.9" ||
-                ipv4 == "127.0.0.10" || ipv4 == "127.0.0.11")
+            ? (is_spamhaus_zen_listing_answer(ipv4)
                 ? DblPolicyResult{DblDisposition::AddScore, 1}
                 : DblPolicyResult{DblDisposition::Error, 0})
             : classify_spamhaus_dbl_answer(ipv4);
