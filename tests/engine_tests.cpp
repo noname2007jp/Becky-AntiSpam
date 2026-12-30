@@ -447,6 +447,34 @@ int main() {
 
     SqliteStore store(db_path);
     assert(store.open(&error));
+
+    // Local sender/domain/URL-domain lists persist in SQLite and normalize ASCII case.
+    assert(store.add_local_list_entry(LocalListType::BlockedSender,
+        "  Phish@Example.COM ", "manual report", &error));
+    bool local_match = false;
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "phish@example.com", local_match, &error));
+    assert(local_match);
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "other@example.com", local_match, &error));
+    assert(!local_match);
+    assert(store.add_local_list_entry(LocalListType::TrustedDomain,
+        "Trusted.Example", {}, &error));
+    assert(store.add_local_list_entry(LocalListType::MaliciousUrlDomain,
+        "bad.example", {}, &error));
+    std::vector<LocalListEntry> local_entries;
+    assert(store.get_local_list_entries(local_entries, &error));
+    assert(local_entries.size() == 3);
+    assert(local_entries[0].type == LocalListType::TrustedDomain);
+    assert(local_entries[0].value == "trusted.example");
+    assert(store.remove_local_list_entry(LocalListType::BlockedSender,
+        "PHISH@example.com", &error));
+    assert(store.has_local_list_entry(LocalListType::BlockedSender,
+        "phish@example.com", local_match, &error));
+    assert(!local_match);
+    assert(!store.add_local_list_entry(LocalListType::BlockedDomain,
+        "bad domain", {}, &error));
+
     const std::string spam_hash(64, 'a');
     const std::string ham_hash(64, 'b');
     assert(store.train_once("invalid-hash", "ignored", true, &error) == TrainStatus::Error);
