@@ -717,6 +717,75 @@ int main() {
         assert(local_result.verdict == Verdict::Spam);
         assert(std::any_of(local_result.findings.begin(), local_result.findings.end(),
             [](const Finding& finding) { return finding.rule == "local.blocked_sender"; }));
+
+        // Every local-list type must affect the end-to-end verdict as intended.
+        auto has_local_rule = [](const Result& value, const std::string& id) {
+            return std::any_of(value.findings.begin(), value.findings.end(),
+                [&](const Finding& finding) { return finding.rule == id; });
+        };
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::BlockedDomain,
+            "blocked-domain.example", "domain test", &error));
+        const std::string blocked_domain_mail =
+            "From: user@sub.blocked-domain.example\\r\\n"
+            "Subject: ordinary notice\\r\\n\\r\\n"
+            "通常のお知らせです";
+        assert(pipeline.analyze(blocked_domain_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.blocked_domain"));
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::MaliciousUrlDomain,
+            "bad-link.example", "URL test", &error));
+        const std::string malicious_url_mail =
+            "From: user@ordinary.example\\r\\n"
+            "Subject: ordinary notice\\r\\n"
+            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "リンクはこちら https://sub.bad-link.example/path";
+        assert(pipeline.analyze(malicious_url_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.malicious_url_domain"));
+
+        // Trusted entries reduce score by 10; they do not bypass normal rules.
+        Settings trusted_settings;
+        trusted_settings.score_weights["content.account_lure"] = 45;
+        trusted_settings.review_threshold = 40;
+        trusted_settings.spam_threshold = 80;
+        MailPipeline trusted_pipeline(pipeline_store, trusted_settings);
+        assert(trusted_pipeline.initialize(&error));
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
+            "trusted@example.test", "trusted sender test", &error));
+        const std::string trusted_sender_mail =
+            "From: trusted@example.test\\r\\n"
+            "Subject: アカウントを停止します\\r\\n\\r\\n"
+            "ご確認ください";
+        assert(trusted_pipeline.analyze(trusted_sender_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Ham);
+        assert(has_local_rule(local_result, "local.trusted_sender"));
+        assert(local_result.score == 35);
+
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedDomain,
+            "trusted-domain.example", "trusted domain test", &error));
+        const std::string trusted_domain_mail =
+            "From: user@sub.trusted-domain.example\\r\\n"
+            "Subject: アカウントを停止します\\r\\n\\r\\n"
+            "ご確認ください";
+        assert(trusted_pipeline.analyze(trusted_domain_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Ham);
+        assert(has_local_rule(local_result, "local.trusted_domain"));
+        assert(local_result.score == 35);
+
+        // A trusted sender must never override an explicit malicious URL block.
+        assert(pipeline_store.add_local_list_entry(LocalListType::TrustedSender,
+            "trusted-with-bad-link@example.test", "trusted but malicious URL test", &error));
+        const std::string trusted_malicious_mail =
+            "From: trusted-with-bad-link@example.test\\r\\n"
+            "Subject: ordinary notice\\r\\n"
+            "Content-Type: text/plain; charset=UTF-8\\r\\n\\r\\n"
+            "https://bad-link.example/path";
+        assert(trusted_pipeline.analyze(trusted_malicious_mail, local_parsed, local_result, &error));
+        assert(local_result.verdict == Verdict::Spam);
+        assert(has_local_rule(local_result, "local.trusted_sender"));
+        assert(has_local_rule(local_result, "local.malicious_url_domain"));
         for (int i = 0; i < 6; ++i) {
             const auto spam_mail =
                 "Message-ID: <spam" + std::to_string(i) + "@example.test>\r\n"
