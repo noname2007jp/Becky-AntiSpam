@@ -2,6 +2,7 @@
 
 #include "antispam.hpp"
 #include "message_parser.hpp"
+#include "received_ip.hpp"
 #include "sqlite_store.hpp"
 
 #include <string>
@@ -30,6 +31,7 @@ public:
                       std::string* error = nullptr);
 
     const BayesianModel& model() const noexcept { return model_; }
+    const std::string& trusted_received_peer_ip() const noexcept { return received_peer_ip_; }
 
 private:
     SqliteStore& store_;
@@ -38,6 +40,7 @@ private:
     Filter filter_;
     BayesianModel model_;
     bool initialized_ = false;
+    std::string received_peer_ip_;
 };
 
 } // namespace beckyas
