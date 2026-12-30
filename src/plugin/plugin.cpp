@@ -796,7 +796,8 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
         }
 
         if (!analysis.false_positive_rules.empty()) {
-            report += L"\r\n【正常メールで検出された主なルール】\r\n";
+            report += L"\r\n【正常メールで検出された主なルール（判定との共起）】\r\n";
+            report += L"  ※検出件数は判定原因を示しません。加点あり／0点を分けて表示します。\r\n";
             for (const auto& rule : analysis.false_positive_rules) {
                 const int rule_id_size = static_cast<int>(rule.rule.size());
                 const int needed = rule_id_size > 0
@@ -806,9 +807,17 @@ void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
                 std::wstring rule_name(static_cast<std::size_t>(needed), L'\0');
                 MultiByteToWideChar(CP_UTF8, 0, rule.rule.data(), rule_id_size,
                                     rule_name.data(), needed);
-                report += L"  " + rule_name + L": " +
-                    std::to_wstring(rule.false_positive_spam_hits) + L"件 Spam / " +
-                    std::to_wstring(rule.ham_hits) + L"件検出\r\n";
+                report += L"  " + rule_name + L": Spam判定と共起 " +
+                    std::to_wstring(rule.false_positive_spam_hits) + L"件 / 検出 " +
+                    std::to_wstring(rule.ham_hits) + L"件";
+                report += L" / 加点あり " +
+                    std::to_wstring(rule.false_positive_spam_positive_score_hits) + L"件";
+                report += L"（加点合計 " +
+                    std::to_wstring(rule.false_positive_spam_positive_score_total) + L"点）";
+                if (rule.false_positive_spam_zero_score_hits > 0)
+                    report += L" / 0点 " +
+                        std::to_wstring(rule.false_positive_spam_zero_score_hits) + L"件";
+                report += L"\r\n";
             }
         }
 
