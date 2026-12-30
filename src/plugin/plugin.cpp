@@ -737,6 +737,90 @@ void CALLBACK menu_evaluate_spam(HWND, LPARAM) {
     evaluate_selected_messages(true);
 }
 
+void CALLBACK menu_show_evaluation_summary(HWND hwnd, LPARAM) {
+    try {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_pipeline && !initialize_plugin()) {
+            MessageBoxW(hwnd, L"判定エンジンを初期化できませんでした。",
+                        L"Becky AntiSpam - 評価結果", MB_OK | MB_ICONERROR);
+            return;
+        }
+        if (!g_store) {
+            MessageBoxW(hwnd, L"評価データベースを利用できません。",
+                        L"Becky AntiSpam - 評価結果", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        beckyas::EvaluationAnalysis analysis;
+        std::string error;
+        if (!g_store->get_evaluation_analysis(analysis, &error)) {
+            operational_log("WARN", "evaluation summary unavailable: " + error);
+            MessageBoxW(hwnd, L"評価結果を読み込めませんでした。",
+                        L"Becky AntiSpam - 評価結果", MB_OK | MB_ICONERROR);
+            return;
+        }
+
+        const auto percent = [](std::size_t count, std::size_t total) {
+            if (total == 0) return std::wstring(L"-");
+            const int value = static_cast<int>(
+                100.0 * static_cast<double>(count) / static_cast<double>(total) + 0.5);
+            return std::to_wstring(value) + L"%";
+        };
+        const auto ham_errors = analysis.false_positive_spam + analysis.false_positive_review;
+        const auto spam_errors = analysis.false_negative_ham + analysis.spam_review;
+
+        std::wstring report =
+            L"評価済みメール: " + std::to_wstring(analysis.labeled_samples) + L" 件\r\n" +
+            L"  正常メール: " + std::to_wstring(analysis.ham_samples) + L" 件\r\n" +
+            L"  迷惑メール: " + std::to_wstring(analysis.spam_samples) + L" 件\r\n\r\n" +
+            L"【正常メールの誤判定】\r\n" +
+            L"  Spam判定: " + std::to_wstring(analysis.false_positive_spam) + L" 件\r\n" +
+            L"  Review判定: " + std::to_wstring(analysis.false_positive_review) + L" 件\r\n" +
+            L"  誤判定率: " + percent(ham_errors, analysis.ham_samples) + L"\r\n\r\n" +
+            L"【迷惑メールの見逃し】\r\n" +
+            L"  Ham判定: " + std::to_wstring(analysis.false_negative_ham) + L" 件\r\n" +
+            L"  Review判定: " + std::to_wstring(analysis.spam_review) + L" 件\r\n" +
+            L"  見逃し・保留率: " + percent(spam_errors, analysis.spam_samples) + L"\r\n";
+
+        beckyas::BayesProbabilityMetrics metrics;
+        std::string metrics_error;
+        if (g_store->get_bayes_probability_metrics(metrics, &metrics_error) &&
+            metrics.samples > 0) {
+            report += L"\r\n【Bayes確率の比較】\r\n";
+            report += L"  比較対象: " + std::to_wstring(metrics.samples) + L" 件\r\n";
+            report += L"  現行 Brier score: " +
+                std::to_wstring(metrics.current_brier_score).substr(0, 8) + L"\r\n";
+            report += L"  相関補正 Brier score: " +
+                std::to_wstring(metrics.correlation_brier_score).substr(0, 8) + L"\r\n";
+            report += L"  ※ Brier score は小さいほど良好です。\r\n";
+        }
+
+        if (!analysis.false_positive_rules.empty()) {
+            report += L"\r\n【正常メールで検出された主なルール】\r\n";
+            for (const auto& rule : analysis.false_positive_rules) {
+                const int rule_id_size = static_cast<int>(rule.rule.size());
+                const int needed = rule_id_size > 0
+                    ? MultiByteToWideChar(CP_UTF8, 0, rule.rule.data(),
+                        rule_id_size, nullptr, 0) : 0;
+                if (needed <= 0) continue;
+                std::wstring rule_name(static_cast<std::size_t>(needed), L'\\0');
+                MultiByteToWideChar(CP_UTF8, 0, rule.rule.data(), rule_id_size,
+                                    rule_name.data(), needed);
+                report += L"  " + rule_name + L": " +
+                    std::to_wstring(rule.false_positive_spam_hits) + L"件 Spam / " +
+                    std::to_wstring(rule.ham_hits) + L"件検出\r\n";
+            }
+        }
+
+        MessageBoxW(hwnd, report.c_str(), L"Becky AntiSpam - 評価結果",
+                    MB_OK | MB_ICONINFORMATION);
+    } catch (...) {
+        operational_log("ERROR", "evaluation summary dialog failed");
+        MessageBoxW(hwnd, L"評価結果の表示中にエラーが発生しました。",
+                    L"Becky AntiSpam - 評価結果", MB_OK | MB_ICONERROR);
+    }
+}
+
 // Re-run the classifier for already stored selected messages. This is a
 // read-only operation: it does not train, relabel, move, delete, or rewrite mail.
 void reclassify_selected_messages() {
@@ -912,10 +996,13 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
         "Evaluate selected messages as Ham (without training)", type, menu_evaluate_ham);
     const UINT evaluate_spam_id = g_becky_register_command(
         "Evaluate selected messages as Spam (without training)", type, menu_evaluate_spam);
+    const UINT evaluation_summary_id = g_becky_register_command(
+        "Show evaluation summary", type, menu_show_evaluation_summary);
     const UINT reclassify_id = g_becky_register_command(
         "Reclassify selected messages", type, menu_reclassify);
 
-    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id && !reclassify_id) return 0;
+    if (!ham_id && !spam_id && !evaluate_ham_id && !evaluate_spam_id &&
+        !evaluation_summary_id && !reclassify_id) return 0;
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     if (reclassify_id) {
         AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(reclassify_id), L"迷惑メールか再判定");
@@ -937,6 +1024,10 @@ int WINAPI BKC_OnMenuInit(HWND, HMENU menu, int type) {
     if (evaluate_spam_id) {
         AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(evaluate_spam_id),
                     L"学習しないで評価：迷惑メール");
+    }
+    if (evaluation_summary_id) {
+        AppendMenuW(menu, MF_STRING, static_cast<UINT_PTR>(evaluation_summary_id),
+                    L"評価結果の集計を表示");
     }
     return 0;
 }
