@@ -195,7 +195,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,390,449,80,22,kDomainDbId);
         control(hwnd,L"STATIC",L"DQSキー：",0,30,479,75,22);
         g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,476,330,23,kDqsKeyId);
-        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,512,250,22);\n        control(hwnd,L"BUTTON",L"ローカルリストの管理...",BS_PUSHBUTTON|WS_TABSTOP,300,529,142,24,kLocalListsId);
+        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,512,250,22);
+        control(hwnd,L"BUTTON",L"ローカルリストの管理...",BS_PUSHBUTTON|WS_TABSTOP,300,529,142,24,kLocalListsId);
         control(hwnd,L"BUTTON",L"データ保存先",BS_GROUPBOX,16,560,452,78);
         control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,579,420,18);
         control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,604,135,24,kFolderId);
@@ -208,7 +209,8 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\n");
         return 0;
     case WM_COMMAND:
-        if(LOWORD(wp)==kScoringId){show_scoring_settings(g_plugin_instance,hwnd,g_dir);return 0;}\n        if(LOWORD(wp)==kLocalListsId){show_local_lists(g_plugin_instance,hwnd,g_dir);return 0;}
+        if(LOWORD(wp)==kScoringId){show_scoring_settings(g_plugin_instance,hwnd,g_dir);return 0;}
+        if(LOWORD(wp)==kLocalListsId){show_local_lists(g_plugin_instance,hwnd,g_dir);return 0;}
         if(LOWORD(wp)==kFolderId){ShellExecuteW(hwnd,L"open",g_dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
         if(LOWORD(wp)==kMigrationId){show_migration(hwnd);return 0;}
         if(LOWORD(wp)==kSaveId){
