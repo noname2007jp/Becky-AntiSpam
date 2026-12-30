@@ -40,7 +40,7 @@ constexpr std::array<ScoreField, 20> kFields{{
     {L"配送・再配達誘導", L"delivery_lure", 10},
     {L"緊急性・期限の強調", L"urgency", 5},
     {L"誘導表現 + URL", L"lure_with_url", 10},
-    {L"汎用アカウント/支払い誘導 + URL", L"generic_lure_url", 22},
+    {L"汎用アカウント/支払い誘導 + URL", L"generic_lure_url", 0},
     {L"操作を促す文言 + URL", L"call_to_action_url", 8},
     {L"IPアドレス直指定URL", L"url_ip_literal", 20},
     {L"Punycode URL", L"url_punycode", 10},
