@@ -75,6 +75,17 @@ struct EvaluationAnalysis {
     std::vector<RuleImpact> false_positive_rules;
 };
 
+struct EvaluationThresholdMetrics {
+    int review_threshold = 0;
+    int spam_threshold = 0;
+    std::size_t ham_as_ham = 0;
+    std::size_t ham_as_review = 0;
+    std::size_t ham_as_spam = 0;
+    std::size_t spam_as_ham = 0;
+    std::size_t spam_as_review = 0;
+    std::size_t spam_as_spam = 0;
+};
+
 struct BayesProbabilityMetrics {
     std::size_t samples = 0;
     std::size_t spam_samples = 0;
