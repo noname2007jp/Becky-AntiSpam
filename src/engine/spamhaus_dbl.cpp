@@ -83,7 +83,7 @@ std::string make_spamhaus_dbl_query(
 std::string make_spamhaus_zen_query(
     const std::string& ipv4, int provider, const std::string& dqs_key) {
     static const std::regex ip_pattern(
-        R"(^([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})\\.([0-9]{1,3})$)");
+        R"(^([0-9]{1,3})[.]([0-9]{1,3})[.]([0-9]{1,3})[.]([0-9]{1,3})$)");
     std::smatch m;
     if (!std::regex_match(ipv4, m, ip_pattern)) return {};
     int octets[4]{};
