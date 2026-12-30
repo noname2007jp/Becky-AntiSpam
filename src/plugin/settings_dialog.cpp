@@ -11,13 +11,14 @@
 #include "data_paths.hpp"
 
 void show_scoring_settings(HINSTANCE instance, HWND owner, const std::wstring& directory);
+void show_local_lists(HINSTANCE instance, HWND owner, const std::wstring& directory);
 
 namespace {
 constexpr int kLogId = 7101, kTestId = 7102, kSaveId = 7103, kCloseId = 7104;
 constexpr int kFolderId = 7105, kMigrationId = 7108, kHamKeyId = 7109, kSpamKeyId = 7110;
 constexpr int kHeaderId = 7111, kSpfId = 7112, kDkimId = 7113, kDmarcId = 7114;
 constexpr int kReceivedId = 7115, kIdentityId = 7116, kIpDbId = 7117, kDomainDbId = 7118;
-constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122, kScoringId = 7123;
+constexpr int kDbTypeId = 7119, kDqsKeyId = 7120, kLocalDbId = 7121, kAuthservId = 7122, kScoringId = 7123, kLocalListsId = 7125;
 
 HINSTANCE g_plugin_instance = nullptr;
 volatile LONG g_create_stage = 0; // 0=before WM_NCCREATE, 1=WM_NCCREATE, 2=WM_CREATE, 3=WM_CREATE completed
@@ -194,7 +195,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_domain_db=control(hwnd,L"BUTTON",L"ドメイン：DBL",BS_AUTOCHECKBOX|WS_TABSTOP,390,449,80,22,kDomainDbId);
         control(hwnd,L"STATIC",L"DQSキー：",0,30,479,75,22);
         g_dqs_key=control(hwnd,L"EDIT",L"",WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD|WS_TABSTOP,110,476,330,23,kDqsKeyId);
-        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,512,420,22);
+        control(hwnd,L"STATIC",L"※ DNS照会は外部通信です。初期状態では無効です。",0,30,512,420,22);\n        control(hwnd,L"BUTTON",L"ローカルリストの管理...",BS_PUSHBUTTON|WS_TABSTOP,300,529,142,24,kLocalListsId);
         control(hwnd,L"BUTTON",L"データ保存先",BS_GROUPBOX,16,560,452,78);
         control(hwnd,L"STATIC",g_dir.c_str(),SS_LEFT|SS_PATHELLIPSIS,30,579,420,18);
         control(hwnd,L"BUTTON",L"フォルダーを開く",BS_PUSHBUTTON|WS_TABSTOP,30,604,135,24,kFolderId);
@@ -207,7 +208,7 @@ LRESULT CALLBACK dialog_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         OutputDebugStringA("BeckyAntiSpam: settings WM_CREATE completed.\n");
         return 0;
     case WM_COMMAND:
-        if(LOWORD(wp)==kScoringId){show_scoring_settings(g_plugin_instance,hwnd,g_dir);return 0;}
+        if(LOWORD(wp)==kScoringId){show_scoring_settings(g_plugin_instance,hwnd,g_dir);return 0;}\n        if(LOWORD(wp)==kLocalListsId){show_local_lists(g_plugin_instance,hwnd,g_dir);return 0;}
         if(LOWORD(wp)==kFolderId){ShellExecuteW(hwnd,L"open",g_dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return 0;}
         if(LOWORD(wp)==kMigrationId){show_migration(hwnd);return 0;}
         if(LOWORD(wp)==kSaveId){
