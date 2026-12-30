@@ -187,7 +187,15 @@ bool SqliteStore::open(std::string* error) {
             " message_hash TEXT PRIMARY KEY CHECK(length(message_hash)=64),"
             " label INTEGER NOT NULL CHECK(label IN (0,1)),"
             " trained_utc INTEGER NOT NULL);"
-            "CREATE INDEX IF NOT EXISTS idx_training_receipts_trained ON training_receipts(trained_utc);",
+            "CREATE INDEX IF NOT EXISTS idx_training_receipts_trained ON training_receipts(trained_utc);"
+            "CREATE TABLE IF NOT EXISTS local_lists ("
+            " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " list_type INTEGER NOT NULL CHECK(list_type BETWEEN 0 AND 4),"
+            " value TEXT NOT NULL COLLATE NOCASE,"
+            " note TEXT NOT NULL DEFAULT '',"
+            " created_utc INTEGER NOT NULL,"
+            " UNIQUE(list_type,value));"
+            "CREATE INDEX IF NOT EXISTS idx_local_lists_type ON local_lists(list_type,value);",
             error)) {
         close();
         return false;
@@ -889,6 +897,110 @@ bool SqliteStore::get_bayes_probability_metrics(
         metrics.current_log_loss = current_log_loss / divisor;
         metrics.correlation_log_loss = correlation_log_loss / divisor;
     }
+    return true;
+}
+
+
+namespace {
+bool normalize_local_list_value(LocalListType type, const std::string& input,
+                                std::string& output, std::string* error) {
+    if (static_cast<int>(type) < 0 || static_cast<int>(type) > 4) {
+        if (error) *error = "ローカルリスト種別が不正です";
+        return false;
+    }
+    auto first = input.find_first_not_of(" \t\r\n");
+    auto last = input.find_last_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        if (error) *error = "登録値が空です";
+        return false;
+    }
+    output = input.substr(first, last - first + 1);
+    if (output.size() > 255) {
+        if (error) *error = "登録値は255バイト以内にしてください";
+        return false;
+    }
+    std::transform(output.begin(), output.end(), output.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    if (output.find_first_of(" \t\r\n") != std::string::npos ||
+        output.find('@') != std::string::npos &&
+            (type == LocalListType::TrustedDomain || type == LocalListType::BlockedDomain ||
+             type == LocalListType::MaliciousUrlDomain)) {
+        if (error) *error = "登録値の形式が不正です";
+        return false;
+    }
+    return true;
+}
+} // namespace
+
+bool SqliteStore::add_local_list_entry(LocalListType type, const std::string& value,
+                                       const std::string& note, std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    if (note.size() > 512) { if (error) *error = "メモは512バイト以内にしてください"; return false; }
+    Statement stmt(db_, "INSERT INTO local_lists(list_type,value,note,created_utc) VALUES(?1,?2,?3,?4) "
+                        "ON CONFLICT(list_type,value) DO UPDATE SET note=excluded.note");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト登録SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt.get(), 3, note.c_str(), static_cast<int>(note.size()), SQLITE_TRANSIENT);
+    sqlite3_bind_int64(stmt.get(), 4, now_utc());
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        set_error(db_, error, "ローカルリストに登録できません"); return false;
+    }
+    return true;
+}
+
+bool SqliteStore::remove_local_list_entry(LocalListType type, const std::string& value,
+                                          std::string* error) {
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    Statement stmt(db_, "DELETE FROM local_lists WHERE list_type=?1 AND value=?2");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト削除SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(stmt.get()) != SQLITE_DONE) {
+        set_error(db_, error, "ローカルリストから削除できません"); return false;
+    }
+    return true;
+}
+
+bool SqliteStore::has_local_list_entry(LocalListType type, const std::string& value,
+                                       bool& found, std::string* error) const {
+    found = false;
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    std::string normalized;
+    if (!normalize_local_list_value(type, value, normalized, error)) return false;
+    Statement stmt(db_, "SELECT 1 FROM local_lists WHERE list_type=?1 AND value=?2 LIMIT 1");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト照合SQLを準備できません"); return false; }
+    sqlite3_bind_int(stmt.get(), 1, static_cast<int>(type));
+    sqlite3_bind_text(stmt.get(), 2, normalized.c_str(), -1, SQLITE_TRANSIENT);
+    const int rc = sqlite3_step(stmt.get());
+    if (rc == SQLITE_ROW) { found = true; return true; }
+    if (rc == SQLITE_DONE) return true;
+    set_error(db_, error, "ローカルリストを照合できません");
+    return false;
+}
+
+bool SqliteStore::get_local_list_entries(std::vector<LocalListEntry>& entries,
+                                         std::string* error) const {
+    entries.clear();
+    if (!db_) { if (error) *error = "データベースが開かれていません"; return false; }
+    Statement stmt(db_, "SELECT list_type,value,note,created_utc FROM local_lists ORDER BY list_type,value");
+    if (!stmt.ok()) { set_error(db_, error, "ローカルリスト一覧SQLを準備できません"); return false; }
+    int rc = SQLITE_OK;
+    while ((rc = sqlite3_step(stmt.get())) == SQLITE_ROW) {
+        LocalListEntry entry;
+        entry.type = static_cast<LocalListType>(sqlite3_column_int(stmt.get(), 0));
+        const auto* value = reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 1));
+        const auto* note = reinterpret_cast<const char*>(sqlite3_column_text(stmt.get(), 2));
+        entry.value = value ? value : "";
+        entry.note = note ? note : "";
+        entry.created_utc = sqlite3_column_int64(stmt.get(), 3);
+        entries.push_back(std::move(entry));
+    }
+    if (rc != SQLITE_DONE) { set_error(db_, error, "ローカルリストを読み込めません"); return false; }
     return true;
 }
 
