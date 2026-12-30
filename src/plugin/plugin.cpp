@@ -1004,7 +1004,6 @@ void reclassify_selected_messages() {
             for (auto& ch : converted) if (ch == L'\r' || ch == L'\n') ch = L' ';
             return converted;
         };
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
         for (const auto& raw : messages) {
             beckyas::ParsedMail parsed;
             beckyas::Result result;
@@ -1023,44 +1022,51 @@ void reclassify_selected_messages() {
             std::size_t dbl_strict_hits = 0;
             std::size_t dbl_abused_legit_hits = 0;
             int dbl_score_added = 0;
-            if (dbl_enabled && (dbl_provider == 1 || dbl_provider == 2)) {
+            const bool dbl_active = dbl_enabled && (dbl_provider == 1 || dbl_provider == 2);
+            bool dbl_no_target_hosts = false;
+            bool dbl_key_missing = false;
+            bool dbl_timed_out = false;
+            std::size_t dbl_hosts_count = 0;
+            std::size_t dbl_queried = 0;
+            std::size_t dbl_lookup_errors = 0;
+            if (dbl_active) {
                 const auto hosts = beckyas::extract_dbl_url_hosts(
                     parsed.message.body + "\n" + parsed.message.html_source, 20);
-                if (!hosts.empty()) {
-                    if (dbl_provider == 2 && dqs_key.empty()) {
-                        ++lookup_incomplete;
-                    } else {
-                        const auto now = std::chrono::steady_clock::now();
-                        const auto remaining = now < deadline
-                            ? std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
-                            : 0;
-                        if (remaining > 0) {
-                            const auto dbl = beckyas::check_spamhaus_dbl(
-                                hosts, dbl_provider, dqs_key,
-                                static_cast<unsigned int>(remaining));
-                            dbl_force_spam = dbl.force_spam;
-                            dbl_strict_hits = dbl.strict_hits;
-                            dbl_abused_legit_hits = dbl.abused_legit_hits;
-                            if (dbl_force_spam) {
-                                result.verdict = beckyas::Verdict::Spam;
-                                result.findings.push_back({"spamhaus.dbl.force_spam", 0,
-                                    "Spamhaus DBLの強制Spam対象ドメインに一致"});
-                            }
-                            if (dbl.score > 0) {
-                                dbl_score_added = dbl.score;
-                                result.score = (std::min)(100, result.score + dbl.score);
-                                result.findings.push_back({"spamhaus.dbl.abused_legitimate",
-                                    dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
-                                if (result.score >= spam_threshold) result.verdict = beckyas::Verdict::Spam;
-                                else if (result.score >= review_threshold &&
-                                         result.verdict == beckyas::Verdict::Ham)
-                                    result.verdict = beckyas::Verdict::Review;
-                            }
-                            if (dbl.lookup_errors > 0 || dbl.timed_out) ++lookup_incomplete;
-                        } else {
-                            ++lookup_incomplete;
-                        }
+                dbl_hosts_count = hosts.size();
+                if (hosts.empty()) {
+                    dbl_no_target_hosts = true;
+                } else if (dbl_provider == 2 && dqs_key.empty()) {
+                    dbl_key_missing = true;
+                    ++lookup_incomplete;
+                } else {
+                    // Apply the timeout per message, not to the entire selected
+                    // batch. A slow first message must not make later messages
+                    // appear as DBL lookup failures without being queried.
+                    constexpr unsigned int kPerMessageDblTimeoutMs = 1500;
+                    const auto dbl = beckyas::check_spamhaus_dbl(
+                        hosts, dbl_provider, dqs_key, kPerMessageDblTimeoutMs);
+                    dbl_queried = dbl.queried;
+                    dbl_lookup_errors = dbl.lookup_errors;
+                    dbl_timed_out = dbl.timed_out;
+                    dbl_force_spam = dbl.force_spam;
+                    dbl_strict_hits = dbl.strict_hits;
+                    dbl_abused_legit_hits = dbl.abused_legit_hits;
+                    if (dbl_force_spam) {
+                        result.verdict = beckyas::Verdict::Spam;
+                        result.findings.push_back({"spamhaus.dbl.force_spam", 0,
+                            "Spamhaus DBLの強制Spam対象ドメインに一致"});
                     }
+                    if (dbl.score > 0) {
+                        dbl_score_added = dbl.score;
+                        result.score = (std::min)(100, result.score + dbl.score);
+                        result.findings.push_back({"spamhaus.dbl.abused_legitimate",
+                            dbl.score, "Spamhaus DBLの悪用された正規ドメインに一致"});
+                        if (result.score >= spam_threshold) result.verdict = beckyas::Verdict::Spam;
+                        else if (result.score >= review_threshold &&
+                                 result.verdict == beckyas::Verdict::Ham)
+                            result.verdict = beckyas::Verdict::Review;
+                    }
+                    if (dbl.lookup_errors > 0 || dbl.timed_out) ++lookup_incomplete;
                 }
             }
 
@@ -1087,6 +1093,21 @@ void reclassify_selected_messages() {
                     detail_report += L"  強制Spam判定: Spamhaus DBL（厳格ブロック対象 " +
                         std::to_wstring(dbl_strict_hits) + L"件）\r\n";
                     explicit_force_reason = true;
+                }
+                if (dbl_active) {
+                    const wchar_t* dbl_status = dbl_no_target_hosts ? L"対象URLドメインなし" :
+                        dbl_key_missing ? L"未完了（DQSキーなし）" :
+                        (dbl_timed_out || dbl_lookup_errors > 0) ? L"一部未完了" : L"完了";
+                    detail_report += L"  DBL照会: " + std::wstring(dbl_status) +
+                        L"（対象ドメイン " + std::to_wstring(dbl_hosts_count) +
+                        L" / 照会済み " + std::to_wstring(dbl_queried) +
+                        L" / 厳格ブロック " + std::to_wstring(dbl_strict_hits) +
+                        L" / 悪用正規 " + std::to_wstring(dbl_abused_legit_hits) +
+                        L" / エラー " + std::to_wstring(dbl_lookup_errors) +
+                        L" / timeout " + (dbl_timed_out ? L"あり" : L"なし") +
+                        L"）\r\n";
+                } else {
+                    detail_report += L"  DBL照会: 無効または未設定\r\n";
                 }
                 if (dbl_score_added > 0) {
                     detail_report += L"  Spamhaus DBL加点: +" +
