@@ -370,7 +370,7 @@ bool initialize_plugin() {
         {"content.delivery_lure", L"delivery_lure", 10},
         {"content.urgency", L"urgency", 5},
         {"content.lure_with_url", L"lure_with_url", 10},
-        {"content.generic_lure_url", L"generic_lure_url", 22},
+        {"content.generic_lure_url", L"generic_lure_url", 0},
         {"content.call_to_action_url", L"call_to_action_url", 8},
         {"url.ip_literal", L"url_ip_literal", 20},
         {"url.punycode", L"url_punycode", 10},
